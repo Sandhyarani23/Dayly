@@ -1,0 +1,25 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Strictly private user media (photos, video diaries, voice notes, profile pictures)
+    match /users/{userId}/{allPaths=**} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow write: if request.auth != null
+        && request.auth.uid == userId
+        && request.auth.token.email_verified == true
+        && (
+          request.resource == null || (
+            request.resource.size <= 100 * 1024 * 1024 &&
+            request.resource.contentType.matches('^(image|video|audio)/.*$')
+          )
+        );
+      allow delete: if request.auth != null && request.auth.uid == userId;
+    }
+  }
+}

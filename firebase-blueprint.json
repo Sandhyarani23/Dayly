@@ -1,0 +1,274 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile containing PII isolated strictly to the owner.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "photoURL": { "type": "string", "maxLength": 1000 },
+        "bio": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "User preferences for branding, theme, AI companion personality, writing style, and privacy.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "theme": { "type": "string", "enum": ["light", "dark", "system"] },
+        "personality": { "type": "string", "enum": ["Friendly", "Supportive", "Calm", "Motivational", "Thoughtful", "Direct"] },
+        "writingStyle": { "type": "string", "enum": ["Conversational", "Simple English", "Detailed storytelling", "Emotional", "Concise"] },
+        "language": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "ttsVoice": { "type": "string", "enum": ["Kore", "Puck", "Charon", "Fenrir", "Zephyr"] },
+        "notificationsEnabled": { "type": "boolean" },
+        "memoryEnabled": { "type": "boolean" },
+        "journalContextEnabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "appName", "theme", "personality", "writingStyle", "language", "notificationsEnabled", "memoryEnabled", "journalContextEnabled", "createdAt", "updatedAt"]
+    },
+    "JournalEntry": {
+      "title": "JournalEntry",
+      "description": "A personal journal entry or draft owned by a single user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "content": { "type": "string", "maxLength": 50000 },
+        "summary": { "type": "string", "maxLength": 800 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "mood": { "type": "string", "enum": ["happy", "excited", "peaceful", "grateful", "neutral", "sad", "anxious", "stressed", "angry", "confused"] },
+        "moodIntensity": { "type": "integer" },
+        "tags": { "type": "array" },
+        "mediaIds": { "type": "array" },
+        "sourceConversationId": { "type": "string", "maxLength": 128 },
+        "isDraft": { "type": "boolean" },
+        "isFavorite": { "type": "boolean" },
+        "wordCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "content", "date", "mood", "isDraft", "isFavorite", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "AI Personal Companion conversation thread.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "lastMessagePreview": { "type": "string", "maxLength": 300 },
+        "messageCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "lastMessagePreview", "messageCount", "createdAt", "updatedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Individual message inside an AI Companion conversation.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "content": { "type": "string", "minLength": 1, "maxLength": 20000 },
+        "isVoice": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "role", "content", "createdAt", "updatedAt"]
+    },
+    "Memory": {
+      "title": "Memory",
+      "description": "User-approved persistent memory item used as context for the AI Companion.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["preference", "event", "goal", "topic", "relationship", "fact", "summary"] },
+        "content": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "approved": { "type": "boolean" },
+        "source": { "type": "string", "enum": ["manual", "ai_suggested"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "category", "content", "approved", "source", "createdAt", "updatedAt"]
+    },
+    "MoodRecord": {
+      "title": "MoodRecord",
+      "description": "Daily mood check-in record.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "mood": { "type": "string", "enum": ["happy", "excited", "peaceful", "grateful", "neutral", "sad", "anxious", "stressed", "angry", "confused"] },
+        "intensity": { "type": "integer" },
+        "note": { "type": "string", "maxLength": 1200 },
+        "isAiSuggested": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "date", "mood", "intensity", "isAiSuggested", "createdAt", "updatedAt"]
+    },
+    "MediaItem": {
+      "title": "MediaItem",
+      "description": "Photo, video diary, or voice note metadata and AI analysis output.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["photo", "video", "audio"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "sizeBytes": { "type": "integer" },
+        "storageUrl": { "type": "string", "maxLength": 2000 },
+        "storagePath": { "type": "string", "maxLength": 500 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "monthKey": { "type": "string", "pattern": "^\\d{4}-\\d{2}$", "maxLength": 7 },
+        "year": { "type": "integer" },
+        "isFavorite": { "type": "boolean" },
+        "durationSeconds": { "type": "number" },
+        "transcript": { "type": "string", "maxLength": 30000 },
+        "aiSummary": { "type": "string", "maxLength": 3000 },
+        "aiEvents": { "type": "array" },
+        "aiThemes": { "type": "array" },
+        "aiSuggestedMood": { "type": "string", "maxLength": 30 },
+        "aiSuggestedTags": { "type": "array" },
+        "aiDraft": { "type": "string", "maxLength": 20000 },
+        "processingStatus": { "type": "string", "enum": ["none", "processing", "completed", "error"] },
+        "processingError": { "type": "string", "maxLength": 500 },
+        "journalId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "type", "title", "mimeType", "sizeBytes", "date", "monthKey", "year", "isFavorite", "processingStatus", "createdAt", "updatedAt"]
+    },
+    "Reminder": {
+      "title": "Reminder",
+      "description": "Personal reminder for journaling, video diary, mood check-in, or custom habit.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "type": { "type": "string", "enum": ["journal", "video", "mood", "custom"] },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "time": { "type": "string", "pattern": "^\\d{2}:\\d{2}$", "maxLength": 5 },
+        "repeat": { "type": "string", "enum": ["none", "daily", "weekly", "monthly"] },
+        "completed": { "type": "boolean" },
+        "note": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "type", "date", "time", "repeat", "completed", "createdAt", "updatedAt"]
+    },
+    "Goal": {
+      "title": "Goal",
+      "description": "Personal growth or journaling goal.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["active", "completed", "paused"] },
+        "progress": { "type": "integer" },
+        "targetDate": { "type": "string", "maxLength": 10 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "status", "progress", "createdAt", "updatedAt"]
+    },
+    "Recap": {
+      "title": "Recap",
+      "description": "Weekly insight or monthly story recap saved by the user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "periodType": { "type": "string", "enum": ["weekly", "monthly"] },
+        "periodKey": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "story": { "type": "string", "maxLength": 20000 },
+        "events": { "type": "array" },
+        "highlights": { "type": "array" },
+        "achievements": { "type": "array" },
+        "moodSummary": { "type": "string", "maxLength": 1200 },
+        "reflectionPrompt": { "type": "string", "maxLength": 600 },
+        "mediaIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "periodType", "periodKey", "title", "story", "createdAt", "updatedAt"]
+    },
+    "LifeEvent": {
+      "title": "LifeEvent",
+      "description": "Important personal milestone or calendar event.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "description": { "type": "string", "maxLength": 1200 },
+        "isImportant": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "date", "isImportant", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile document storing PII."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Owner-only user preferences and AI companion configuration."
+    },
+    "/users/{userId}/journals/{journalId}": {
+      "schema": { "$ref": "#/entities/JournalEntry" },
+      "description": "Owner-only journal entries and drafts."
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Owner-only AI companion conversation threads."
+    },
+    "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Owner-only messages within a conversation."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/Memory" },
+      "description": "Owner-only user-approved AI memories."
+    },
+    "/users/{userId}/moods/{moodId}": {
+      "schema": { "$ref": "#/entities/MoodRecord" },
+      "description": "Owner-only daily mood records."
+    },
+    "/users/{userId}/media/{mediaId}": {
+      "schema": { "$ref": "#/entities/MediaItem" },
+      "description": "Owner-only photo, video diary, and voice note records."
+    },
+    "/users/{userId}/reminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/Reminder" },
+      "description": "Owner-only reminders."
+    },
+    "/users/{userId}/goals/{goalId}": {
+      "schema": { "$ref": "#/entities/Goal" },
+      "description": "Owner-only personal goals."
+    },
+    "/users/{userId}/recaps/{recapId}": {
+      "schema": { "$ref": "#/entities/Recap" },
+      "description": "Owner-only weekly insights and monthly recaps."
+    },
+    "/users/{userId}/events/{eventId}": {
+      "schema": { "$ref": "#/entities/LifeEvent" },
+      "description": "Owner-only important life events."
+    }
+  }
+}

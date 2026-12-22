@@ -1,0 +1,6 @@
+{
+  "name": "Solis — Daily Journal & Life Companion",
+  "description": "A private, warm personal journal, video diary, mood tracker, and AI life companion powered by Gemini and Firebase.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

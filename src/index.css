@@ -1,0 +1,157 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Fraunces", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
+  --color-paper: #faf9f6;
+  --color-surface: #ffffff;
+  --color-inset: #f2f0eb;
+  --color-hairline: #e6e2da;
+  --color-ink: #1c1917;
+  --color-ink-muted: #6e6a63;
+  --color-sage: #2f5d50;
+  --color-sage-hover: #254b40;
+  --color-sage-soft: #e6efec;
+  --color-amber-warm: #a16207;
+  --color-rose-muted: #9f1239;
+
+  --color-dark-paper: #0f1110;
+  --color-dark-surface: #161917;
+  --color-dark-inset: #1f2421;
+  --color-dark-hairline: #2a302c;
+  --color-dark-ink: #f3f2ee;
+  --color-dark-ink-muted: #9ea39c;
+  --color-dark-sage: #6ba894;
+  --color-dark-sage-hover: #82baa7;
+  --color-dark-sage-soft: #1c2e28;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, .font-serif-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  body {
+    overflow-x: hidden;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(110, 106, 99, 0.25);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(110, 106, 99, 0.42);
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(158, 163, 156, 0.22);
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(158, 163, 156, 0.38);
+}
+
+/* Markdown prose formatting for AI Companion & Journal views */
+.solis-prose {
+  line-height: 1.7;
+  font-size: 0.95rem;
+}
+
+.solis-prose p {
+  margin-bottom: 0.75rem;
+}
+
+.solis-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.solis-prose ul,
+.solis-prose ol {
+  margin: 0.5rem 0 0.75rem 1.25rem;
+}
+
+.solis-prose ul {
+  list-style-type: disc;
+}
+
+.solis-prose ol {
+  list-style-type: decimal;
+}
+
+.solis-prose li {
+  margin-bottom: 0.25rem;
+}
+
+.solis-prose h1,
+.solis-prose h2,
+.solis-prose h3 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  margin-top: 1rem;
+  margin-bottom: 0.5rem;
+}
+
+.solis-prose h1 { font-size: 1.35rem; }
+.solis-prose h2 { font-size: 1.15rem; }
+.solis-prose h3 { font-size: 1.02rem; }
+
+.solis-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  background: rgba(110, 106, 99, 0.12);
+  padding: 0.12rem 0.35rem;
+  border-radius: 0.25rem;
+}
+
+.solis-prose pre {
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  background: rgba(28, 25, 23, 0.06);
+  padding: 0.85rem 1rem;
+  border-radius: 0.5rem;
+  overflow-x: auto;
+  margin: 0.75rem 0;
+}
+
+.dark .solis-prose pre {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.solis-prose blockquote {
+  padding: 0.25rem 1rem;
+  font-style: italic;
+  color: var(--color-ink-muted);
+  border-radius: 0.375rem;
+  background: rgba(110, 106, 99, 0.06);
+  margin: 0.75rem 0;
+}
+
+.dark .solis-prose blockquote {
+  color: var(--color-dark-ink-muted);
+  background: rgba(255, 255, 255, 0.04);
+}

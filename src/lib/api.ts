@@ -1,0 +1,240 @@
+import { auth } from './firebase';
+import type {
+  AvatarCapability,
+  MoodType,
+  WeeklyInsightResult,
+} from '../types';
+
+async function authHeaders(): Promise<Record<string, string>> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Please sign in to continue.');
+  const token = await user.getIdToken();
+  return { Authorization: `Bearer ${token}` };
+}
+
+export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = await authHeaders();
+  const res = await fetch(path, {
+    ...init,
+    headers: {
+      ...headers,
+      ...(init.headers || {}),
+    },
+  });
+  if (!res.ok) {
+    let msg = `Request failed (${res.status})`;
+    try {
+      const json = (await res.json()) as { error?: string };
+      if (json.error) msg = json.error;
+    } catch {
+      // keep default
+    }
+    throw new Error(msg);
+  }
+  return (await res.json()) as T;
+}
+
+export async function streamCompanionChat(params: {
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  context: {
+    displayName?: string;
+    personality?: string;
+    writingStyle?: string;
+    language?: string;
+    appName?: string;
+    memories?: Array<{ category: string; content: string }>;
+    recentJournals?: Array<{ date: string; title: string; mood?: string; summary?: string }>;
+    recentMoods?: Array<{ date: string; mood: string; intensity: number }>;
+  };
+  onDelta: (chunk: string) => void;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/ai/chat', {
+    method: 'POST',
+    headers: {
+      ...headers,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      messages: params.messages,
+      context: params.context,
+    }),
+    signal: params.signal,
+  });
+
+  if (!res.ok || !res.body) {
+    let msg = `Chat error (${res.status})`;
+    try {
+      const json = (await res.json()) as { error?: string };
+      if (json.error) msg = json.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let fullText = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() || '';
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('data:')) continue;
+      const jsonStr = trimmed.slice(5).trim();
+      if (!jsonStr) continue;
+      const payload = JSON.parse(jsonStr) as {
+        type: 'delta' | 'done' | 'error';
+        text?: string;
+        error?: string;
+      };
+      if (payload.type === 'error') {
+        throw new Error(payload.error || 'Companion response interrupted.');
+      }
+      if (payload.type === 'delta' && payload.text) {
+        fullText += payload.text;
+        params.onDelta(payload.text);
+      }
+      if (payload.type === 'done' && payload.text && !fullText) {
+        fullText = payload.text;
+      }
+    }
+  }
+  return fullText;
+}
+
+export async function generateJournalFromChat(params: {
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  writingStyle?: string;
+  language?: string;
+  date?: string;
+}): Promise<{
+  title: string;
+  content: string;
+  summary: string;
+  mood: MoodType;
+  moodIntensity: number;
+  tags: string[];
+  date: string;
+}> {
+  return apiFetch('/api/ai/generate-journal', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+}
+
+export async function extractMemoriesFromChat(params: {
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  existingMemories?: string[];
+}): Promise<{ suggestions: Array<{ category: string; content: string }> }> {
+  return apiFetch('/api/ai/extract-memories', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+}
+
+export async function suggestMoodFromText(text: string): Promise<{
+  mood: MoodType;
+  intensity: number;
+  note: string;
+}> {
+  return apiFetch('/api/ai/suggest-mood', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+  });
+}
+
+export async function fetchReflectionPrompt(params: {
+  recentMoods?: string[];
+  recentTopics?: string[];
+  timeOfDay?: string;
+}): Promise<{ prompt: string }> {
+  return apiFetch('/api/ai/reflection-prompt', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+}
+
+export async function analyzeVideoFile(file: Blob, fileName: string): Promise<{
+  transcript: string;
+  summary: string;
+  events: string[];
+  emotionalThemes: string[];
+  suggestedMood: MoodType;
+  suggestedTags: string[];
+  journalDraft: string;
+}> {
+  const form = new FormData();
+  form.append('video', file, fileName);
+  return apiFetch('/api/ai/analyze-video', {
+    method: 'POST',
+    body: form,
+  });
+}
+
+export async function transcribeAudioBlob(blob: Blob, fileName = 'voice.webm'): Promise<{ transcript: string }> {
+  const form = new FormData();
+  form.append('audio', blob, fileName);
+  return apiFetch('/api/ai/transcribe', {
+    method: 'POST',
+    body: form,
+  });
+}
+
+export async function synthesizeSpeech(text: string, voice = 'Kore'): Promise<{ audioBase64: string; mimeType: string }> {
+  return apiFetch('/api/ai/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, voice }),
+  });
+}
+
+export async function generateWeeklyInsights(payload: {
+  periodLabel: string;
+  journals: Array<{ date: string; title: string; mood?: string; tags?: string[]; excerpt: string }>;
+  moods: Array<{ date: string; mood: string; intensity: number }>;
+  goals?: Array<{ title: string; status: string; progress: number }>;
+}): Promise<WeeklyInsightResult> {
+  return apiFetch('/api/ai/weekly-insights', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function generateMonthlyRecap(payload: {
+  monthLabel: string;
+  journals: Array<{ date: string; title: string; mood?: string; excerpt: string }>;
+  moods: Array<{ date: string; mood: string; intensity: number }>;
+  events?: Array<{ date: string; title: string; description?: string }>;
+  mediaTitles?: string[];
+}): Promise<{
+  title: string;
+  story: string;
+  events: string[];
+  highlights: string[];
+  achievements: string[];
+  moodSummary: string;
+  reflectionPrompt: string;
+}> {
+  return apiFetch('/api/ai/monthly-recap', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function getAvatarCapability(): Promise<AvatarCapability> {
+  return apiFetch('/api/ai/avatar-capability');
+}

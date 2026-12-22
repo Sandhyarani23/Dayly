@@ -1,0 +1,895 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import { auth, db } from './firebase';
+import { clampList, clampStr, LIMITS, safeId } from './validation';
+import type {
+  ChatMessage,
+  Conversation,
+  GoalItem,
+  JournalEntry,
+  LifeEvent,
+  MediaItem,
+  MemoryItem,
+  MoodRecord,
+  RecapItem,
+  ReminderItem,
+  UserProfile,
+  UserSettings,
+} from '../types';
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: Array<{ providerId?: string | null; email?: string | null }>;
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const rawMessage = error instanceof Error ? error.message : String(error);
+  const errInfo: FirestoreErrorInfo = {
+    error: rawMessage,
+    operationType,
+    path,
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((p) => ({
+          providerId: p.providerId,
+          email: p.email,
+        })) || [],
+    },
+  };
+  console.error('Firestore Error:', JSON.stringify(errInfo));
+
+  if (rawMessage.toLowerCase().includes('quota exceeded')) {
+    throw new Error(
+      'Daily Firestore free-tier quota was exceeded. Quota resets at midnight Pacific time.'
+    );
+  }
+  throw new Error(JSON.stringify(errInfo));
+}
+
+export function getUserFriendlyError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  if (raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as FirestoreErrorInfo;
+      const lower = (parsed.error || '').toLowerCase();
+      if (lower.includes('permission') || lower.includes('insufficient')) {
+        if (parsed.authInfo?.emailVerified === false) {
+          return 'Please verify your email address before saving changes.';
+        }
+        return 'Permission denied while accessing your private data. Please sign in again.';
+      }
+      if (lower.includes('quota')) {
+        return 'Daily database quota exceeded. It resets at midnight Pacific time.';
+      }
+      return parsed.error || 'Could not save to the database.';
+    } catch {
+      return raw;
+    }
+  }
+  return raw;
+}
+
+// ---------- Profile & Settings ----------
+export async function getUserProfile(uid: string): Promise<UserProfile | null> {
+  const path = `users/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (!snap.exists()) return null;
+    return { id: snap.id, ...(snap.data() as Omit<UserProfile, 'id'>) };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function ensureUserProfileAndSettings(params: {
+  uid: string;
+  displayName: string;
+  email: string;
+  photoURL?: string;
+}): Promise<{ profile: UserProfile; settings: UserSettings }> {
+  const { uid } = params;
+  const profileRef = doc(db, 'users', uid);
+  const settingsRef = doc(db, 'users', uid, 'settings', 'preferences');
+
+  try {
+    const [pSnap, sSnap] = await Promise.all([getDoc(profileRef), getDoc(settingsRef)]);
+
+    let profile: UserProfile;
+    if (!pSnap.exists()) {
+      const payload = {
+        ownerId: uid,
+        displayName: clampStr(params.displayName || 'Friend', LIMITS.displayName) || 'Friend',
+        email: clampStr(params.email || '', LIMITS.email),
+        photoURL: clampStr(params.photoURL || '', LIMITS.photoURL),
+        bio: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(profileRef, payload);
+      profile = { id: uid, ...payload };
+    } else {
+      profile = { id: pSnap.id, ...(pSnap.data() as Omit<UserProfile, 'id'>) };
+    }
+
+    let settings: UserSettings;
+    if (!sSnap.exists()) {
+      const payload = {
+        ownerId: uid,
+        appName: 'Solis',
+        theme: 'light' as const,
+        personality: 'Supportive' as const,
+        writingStyle: 'Conversational' as const,
+        language: 'English',
+        ttsVoice: 'Kore' as const,
+        notificationsEnabled: false,
+        memoryEnabled: true,
+        journalContextEnabled: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(settingsRef, payload);
+      settings = payload;
+    } else {
+      settings = sSnap.data() as UserSettings;
+    }
+
+    return { profile, settings };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
+  }
+}
+
+export async function updateUserProfile(
+  uid: string,
+  updates: Partial<Pick<UserProfile, 'displayName' | 'bio' | 'photoURL'>>
+): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    const data: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (updates.displayName !== undefined) {
+      data.displayName = clampStr(updates.displayName, LIMITS.displayName) || 'Friend';
+    }
+    if (updates.bio !== undefined) data.bio = clampStr(updates.bio, LIMITS.bio);
+    if (updates.photoURL !== undefined) data.photoURL = clampStr(updates.photoURL, LIMITS.photoURL);
+    await updateDoc(doc(db, 'users', uid), data);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateUserSettings(
+  uid: string,
+  updates: Partial<Omit<UserSettings, 'ownerId' | 'createdAt' | 'updatedAt'>>
+): Promise<void> {
+  const path = `users/${uid}/settings/preferences`;
+  try {
+    const data: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (updates.appName !== undefined) {
+      data.appName = clampStr(updates.appName, LIMITS.appName) || 'Solis';
+    }
+    if (updates.theme !== undefined) data.theme = updates.theme;
+    if (updates.personality !== undefined) data.personality = updates.personality;
+    if (updates.writingStyle !== undefined) data.writingStyle = updates.writingStyle;
+    if (updates.language !== undefined) data.language = clampStr(updates.language, LIMITS.language) || 'English';
+    if (updates.ttsVoice !== undefined) data.ttsVoice = updates.ttsVoice;
+    if (updates.notificationsEnabled !== undefined) data.notificationsEnabled = Boolean(updates.notificationsEnabled);
+    if (updates.memoryEnabled !== undefined) data.memoryEnabled = Boolean(updates.memoryEnabled);
+    if (updates.journalContextEnabled !== undefined) data.journalContextEnabled = Boolean(updates.journalContextEnabled);
+    await updateDoc(doc(db, 'users', uid, 'settings', 'preferences'), data);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+// ---------- Generic bounded list helper ----------
+async function listUserSub<T extends { id: string }>(
+  uid: string,
+  sub: string,
+  orderField: string,
+  direction: 'asc' | 'desc' = 'desc',
+  maxItems = 120
+): Promise<T[]> {
+  const path = `users/${uid}/${sub}`;
+  try {
+    const q = query(collection(db, 'users', uid, sub), orderBy(orderField, direction), limit(maxItems));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<T, 'id'>) }) as T);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+// ---------- Journals ----------
+export async function listJournals(uid: string, maxItems = 150): Promise<JournalEntry[]> {
+  return listUserSub<JournalEntry>(uid, 'journals', 'date', 'desc', maxItems);
+}
+
+export async function saveJournal(
+  uid: string,
+  entry: Omit<JournalEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+  existingId?: string
+): Promise<string> {
+  const id = existingId || safeId('jnl');
+  const path = `users/${uid}/journals/${id}`;
+  const cleanTitle = clampStr(entry.title, LIMITS.journalTitle) || 'Untitled Reflection';
+  const cleanContent = clampStr(entry.content, LIMITS.journalContent);
+  const words = cleanContent ? cleanContent.split(/\s+/).length : 0;
+
+  try {
+    if (existingId) {
+      await updateDoc(doc(db, 'users', uid, 'journals', id), {
+        title: cleanTitle,
+        content: cleanContent,
+        summary: clampStr(entry.summary, LIMITS.journalSummary),
+        date: entry.date,
+        mood: entry.mood,
+        moodIntensity: Math.max(1, Math.min(10, Math.round(entry.moodIntensity || 5))),
+        tags: clampList(entry.tags, LIMITS.tagsMax, 40),
+        mediaIds: clampList(entry.mediaIds, LIMITS.mediaIdsMax, 128),
+        sourceConversationId: clampStr(entry.sourceConversationId, LIMITS.id),
+        isDraft: Boolean(entry.isDraft),
+        isFavorite: Boolean(entry.isFavorite),
+        wordCount: words,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'users', uid, 'journals', id), {
+        ownerId: uid,
+        title: cleanTitle,
+        content: cleanContent,
+        summary: clampStr(entry.summary, LIMITS.journalSummary),
+        date: entry.date,
+        mood: entry.mood,
+        moodIntensity: Math.max(1, Math.min(10, Math.round(entry.moodIntensity || 5))),
+        tags: clampList(entry.tags, LIMITS.tagsMax, 40),
+        mediaIds: clampList(entry.mediaIds, LIMITS.mediaIdsMax, 128),
+        sourceConversationId: clampStr(entry.sourceConversationId, LIMITS.id),
+        isDraft: Boolean(entry.isDraft),
+        isFavorite: Boolean(entry.isFavorite),
+        wordCount: words,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function toggleJournalFavorite(uid: string, id: string, isFavorite: boolean): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'users', uid, 'journals', id), {
+      isFavorite,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}/journals/${id}`);
+  }
+}
+
+export async function deleteJournal(uid: string, id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'journals', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/journals/${id}`);
+  }
+}
+
+// ---------- Conversations & Messages ----------
+export async function listConversations(uid: string, maxItems = 80): Promise<Conversation[]> {
+  return listUserSub<Conversation>(uid, 'conversations', 'updatedAt', 'desc', maxItems);
+}
+
+export async function createConversation(uid: string, title = 'New reflection'): Promise<string> {
+  const id = safeId('conv');
+  try {
+    await setDoc(doc(db, 'users', uid, 'conversations', id), {
+      ownerId: uid,
+      title: clampStr(title, LIMITS.conversationTitle) || 'New reflection',
+      lastMessagePreview: '',
+      messageCount: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `users/${uid}/conversations/${id}`);
+  }
+}
+
+export async function updateConversationMeta(
+  uid: string,
+  conversationId: string,
+  updates: Partial<Pick<Conversation, 'title' | 'lastMessagePreview' | 'messageCount'>>
+): Promise<void> {
+  try {
+    const data: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (updates.title !== undefined) data.title = clampStr(updates.title, LIMITS.conversationTitle) || 'Reflection';
+    if (updates.lastMessagePreview !== undefined) {
+      data.lastMessagePreview = clampStr(updates.lastMessagePreview, LIMITS.messagePreview);
+    }
+    if (updates.messageCount !== undefined) {
+      data.messageCount = Math.max(0, Math.round(updates.messageCount));
+    }
+    await updateDoc(doc(db, 'users', uid, 'conversations', conversationId), data);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}/conversations/${conversationId}`);
+  }
+}
+
+export async function deleteConversation(uid: string, conversationId: string): Promise<void> {
+  try {
+    const msgs = await listMessages(uid, conversationId, 200);
+    const batch = writeBatch(db);
+    for (const m of msgs) {
+      batch.delete(doc(db, 'users', uid, 'conversations', conversationId, 'messages', m.id));
+    }
+    batch.delete(doc(db, 'users', uid, 'conversations', conversationId));
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/conversations/${conversationId}`);
+  }
+}
+
+export async function listMessages(uid: string, conversationId: string, maxItems = 200): Promise<ChatMessage[]> {
+  const path = `users/${uid}/conversations/${conversationId}/messages`;
+  try {
+    const q = query(collection(db, path), orderBy('createdAt', 'asc'), limit(maxItems));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ChatMessage, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function addMessage(
+  uid: string,
+  conversationId: string,
+  role: 'user' | 'assistant',
+  content: string,
+  isVoice = false
+): Promise<string> {
+  const id = safeId('msg');
+  const path = `users/${uid}/conversations/${conversationId}/messages/${id}`;
+  try {
+    await setDoc(doc(db, 'users', uid, 'conversations', conversationId, 'messages', id), {
+      ownerId: uid,
+      role,
+      content: clampStr(content, LIMITS.messageContent) || '...',
+      isVoice: Boolean(isVoice),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateMessageContent(
+  uid: string,
+  conversationId: string,
+  messageId: string,
+  content: string
+): Promise<void> {
+  const path = `users/${uid}/conversations/${conversationId}/messages/${messageId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'conversations', conversationId, 'messages', messageId), {
+      content: clampStr(content, LIMITS.messageContent),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteMessage(uid: string, conversationId: string, messageId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'conversations', conversationId, 'messages', messageId));
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      OperationType.DELETE,
+      `users/${uid}/conversations/${conversationId}/messages/${messageId}`
+    );
+  }
+}
+
+// ---------- Memories ----------
+export async function listMemories(uid: string, maxItems = 100): Promise<MemoryItem[]> {
+  return listUserSub<MemoryItem>(uid, 'memories', 'updatedAt', 'desc', maxItems);
+}
+
+export async function saveMemory(
+  uid: string,
+  item: Omit<MemoryItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+  existingId?: string
+): Promise<string> {
+  const id = existingId || safeId('mem');
+  try {
+    if (existingId) {
+      await updateDoc(doc(db, 'users', uid, 'memories', id), {
+        category: item.category,
+        content: clampStr(item.content, LIMITS.memoryContent),
+        approved: Boolean(item.approved),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'users', uid, 'memories', id), {
+        ownerId: uid,
+        category: item.category,
+        content: clampStr(item.content, LIMITS.memoryContent),
+        approved: Boolean(item.approved),
+        source: item.source,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `users/${uid}/memories/${id}`);
+  }
+}
+
+export async function deleteMemory(uid: string, id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'memories', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/memories/${id}`);
+  }
+}
+
+// ---------- Moods ----------
+export async function listMoods(uid: string, maxItems = 200): Promise<MoodRecord[]> {
+  return listUserSub<MoodRecord>(uid, 'moods', 'date', 'desc', maxItems);
+}
+
+export async function saveMoodRecord(
+  uid: string,
+  record: Omit<MoodRecord, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+  existingId?: string
+): Promise<string> {
+  const id = existingId || safeId('mood');
+  try {
+    if (existingId) {
+      await updateDoc(doc(db, 'users', uid, 'moods', id), {
+        date: record.date,
+        mood: record.mood,
+        intensity: Math.max(1, Math.min(10, Math.round(record.intensity))),
+        note: clampStr(record.note, LIMITS.moodNote),
+        isAiSuggested: Boolean(record.isAiSuggested),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'users', uid, 'moods', id), {
+        ownerId: uid,
+        date: record.date,
+        mood: record.mood,
+        intensity: Math.max(1, Math.min(10, Math.round(record.intensity))),
+        note: clampStr(record.note, LIMITS.moodNote),
+        isAiSuggested: Boolean(record.isAiSuggested),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `users/${uid}/moods/${id}`);
+  }
+}
+
+export async function deleteMoodRecord(uid: string, id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'moods', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/moods/${id}`);
+  }
+}
+
+// ---------- Media ----------
+export async function listMedia(uid: string, maxItems = 150): Promise<MediaItem[]> {
+  return listUserSub<MediaItem>(uid, 'media', 'date', 'desc', maxItems);
+}
+
+export async function saveMediaItem(
+  uid: string,
+  item: Omit<MediaItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+  existingId?: string
+): Promise<string> {
+  const id = existingId || safeId('med');
+  try {
+    const cleanOptional = {
+      description: clampStr(item.description, LIMITS.mediaDescription),
+      storageUrl: clampStr(item.storageUrl, 2000),
+      storagePath: clampStr(item.storagePath, 500),
+      durationSeconds: typeof item.durationSeconds === 'number' ? Math.max(0, item.durationSeconds) : 0,
+      transcript: clampStr(item.transcript, LIMITS.transcript),
+      aiSummary: clampStr(item.aiSummary, LIMITS.aiSummary),
+      aiEvents: clampList(item.aiEvents, LIMITS.aiEventsMax, 180),
+      aiThemes: clampList(item.aiThemes, LIMITS.aiThemesMax, 120),
+      aiSuggestedMood: clampStr(item.aiSuggestedMood, 30),
+      aiSuggestedTags: clampList(item.aiSuggestedTags, LIMITS.aiTagsMax, 40),
+      aiDraft: clampStr(item.aiDraft, LIMITS.aiDraft),
+      processingError: clampStr(item.processingError, 500),
+      journalId: clampStr(item.journalId, LIMITS.id),
+    };
+
+    if (existingId) {
+      await updateDoc(doc(db, 'users', uid, 'media', id), {
+        title: clampStr(item.title, LIMITS.mediaTitle) || 'Untitled memory',
+        date: item.date,
+        monthKey: item.monthKey,
+        year: item.year,
+        isFavorite: Boolean(item.isFavorite),
+        processingStatus: item.processingStatus,
+        ...cleanOptional,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'users', uid, 'media', id), {
+        ownerId: uid,
+        type: item.type,
+        title: clampStr(item.title, LIMITS.mediaTitle) || 'Untitled memory',
+        mimeType: clampStr(item.mimeType, 120) || 'application/octet-stream',
+        sizeBytes: Math.max(0, Math.round(item.sizeBytes)),
+        date: item.date,
+        monthKey: item.monthKey,
+        year: item.year,
+        isFavorite: Boolean(item.isFavorite),
+        processingStatus: item.processingStatus,
+        ...cleanOptional,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `users/${uid}/media/${id}`);
+  }
+}
+
+export async function updateMediaItemFields(
+  uid: string,
+  id: string,
+  updates: Partial<
+    Pick<
+      MediaItem,
+      | 'title'
+      | 'description'
+      | 'isFavorite'
+      | 'storageUrl'
+      | 'storagePath'
+      | 'transcript'
+      | 'aiSummary'
+      | 'aiEvents'
+      | 'aiThemes'
+      | 'aiSuggestedMood'
+      | 'aiSuggestedTags'
+      | 'aiDraft'
+      | 'processingStatus'
+      | 'processingError'
+      | 'journalId'
+    >
+  >
+): Promise<void> {
+  try {
+    const data: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (updates.title !== undefined) data.title = clampStr(updates.title, LIMITS.mediaTitle) || 'Untitled';
+    if (updates.description !== undefined) data.description = clampStr(updates.description, LIMITS.mediaDescription);
+    if (updates.isFavorite !== undefined) data.isFavorite = Boolean(updates.isFavorite);
+    if (updates.storageUrl !== undefined) data.storageUrl = clampStr(updates.storageUrl, 2000);
+    if (updates.storagePath !== undefined) data.storagePath = clampStr(updates.storagePath, 500);
+    if (updates.transcript !== undefined) data.transcript = clampStr(updates.transcript, LIMITS.transcript);
+    if (updates.aiSummary !== undefined) data.aiSummary = clampStr(updates.aiSummary, LIMITS.aiSummary);
+    if (updates.aiEvents !== undefined) data.aiEvents = clampList(updates.aiEvents, LIMITS.aiEventsMax, 180);
+    if (updates.aiThemes !== undefined) data.aiThemes = clampList(updates.aiThemes, LIMITS.aiThemesMax, 120);
+    if (updates.aiSuggestedMood !== undefined) data.aiSuggestedMood = clampStr(updates.aiSuggestedMood, 30);
+    if (updates.aiSuggestedTags !== undefined) {
+      data.aiSuggestedTags = clampList(updates.aiSuggestedTags, LIMITS.aiTagsMax, 40);
+    }
+    if (updates.aiDraft !== undefined) data.aiDraft = clampStr(updates.aiDraft, LIMITS.aiDraft);
+    if (updates.processingStatus !== undefined) data.processingStatus = updates.processingStatus;
+    if (updates.processingError !== undefined) data.processingError = clampStr(updates.processingError, 500);
+    if (updates.journalId !== undefined) data.journalId = clampStr(updates.journalId, LIMITS.id);
+    await updateDoc(doc(db, 'users', uid, 'media', id), data);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}/media/${id}`);
+  }
+}
+
+export async function deleteMediaRecord(uid: string, id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'media', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/media/${id}`);
+  }
+}
+
+// ---------- Reminders ----------
+export async function listReminders(uid: string, maxItems = 100): Promise<ReminderItem[]> {
+  return listUserSub<ReminderItem>(uid, 'reminders', 'date', 'asc', maxItems);
+}
+
+export async function saveReminder(
+  uid: string,
+  item: Omit<ReminderItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+  existingId?: string
+): Promise<string> {
+  const id = existingId || safeId('rem');
+  try {
+    const payload = {
+      title: clampStr(item.title, LIMITS.reminderTitle) || 'Reminder',
+      type: item.type,
+      date: item.date,
+      time: item.time,
+      repeat: item.repeat,
+      completed: Boolean(item.completed),
+      note: clampStr(item.note, LIMITS.reminderNote),
+    };
+    if (existingId) {
+      await updateDoc(doc(db, 'users', uid, 'reminders', id), {
+        ...payload,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'users', uid, 'reminders', id), {
+        ownerId: uid,
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `users/${uid}/reminders/${id}`);
+  }
+}
+
+export async function deleteReminder(uid: string, id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'reminders', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/reminders/${id}`);
+  }
+}
+
+// ---------- Goals ----------
+export async function listGoals(uid: string, maxItems = 60): Promise<GoalItem[]> {
+  return listUserSub<GoalItem>(uid, 'goals', 'updatedAt', 'desc', maxItems);
+}
+
+export async function saveGoal(
+  uid: string,
+  item: Omit<GoalItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+  existingId?: string
+): Promise<string> {
+  const id = existingId || safeId('goal');
+  try {
+    const payload = {
+      title: clampStr(item.title, LIMITS.goalTitle) || 'Goal',
+      description: clampStr(item.description, LIMITS.goalDescription),
+      status: item.status,
+      progress: Math.max(0, Math.min(100, Math.round(item.progress))),
+      targetDate: clampStr(item.targetDate, 10),
+    };
+    if (existingId) {
+      await updateDoc(doc(db, 'users', uid, 'goals', id), { ...payload, updatedAt: serverTimestamp() });
+    } else {
+      await setDoc(doc(db, 'users', uid, 'goals', id), {
+        ownerId: uid,
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `users/${uid}/goals/${id}`);
+  }
+}
+
+export async function deleteGoal(uid: string, id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'goals', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/goals/${id}`);
+  }
+}
+
+// ---------- Recaps ----------
+export async function listRecaps(uid: string, maxItems = 40): Promise<RecapItem[]> {
+  return listUserSub<RecapItem>(uid, 'recaps', 'periodKey', 'desc', maxItems);
+}
+
+export async function saveRecap(
+  uid: string,
+  item: Omit<RecapItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+  existingId?: string
+): Promise<string> {
+  const id = existingId || safeId('rec');
+  try {
+    const shared = {
+      title: clampStr(item.title, LIMITS.recapTitle) || 'Recap',
+      story: clampStr(item.story, LIMITS.recapStory),
+      events: clampList(item.events, 20, 180),
+      highlights: clampList(item.highlights, 20, 180),
+      achievements: clampList(item.achievements, 20, 180),
+      moodSummary: clampStr(item.moodSummary, 1200),
+      reflectionPrompt: clampStr(item.reflectionPrompt, 600),
+      mediaIds: clampList(item.mediaIds, 30, 128),
+    };
+    if (existingId) {
+      await updateDoc(doc(db, 'users', uid, 'recaps', id), { ...shared, updatedAt: serverTimestamp() });
+    } else {
+      await setDoc(doc(db, 'users', uid, 'recaps', id), {
+        ownerId: uid,
+        periodType: item.periodType,
+        periodKey: clampStr(item.periodKey, 16),
+        ...shared,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `users/${uid}/recaps/${id}`);
+  }
+}
+
+export async function deleteRecap(uid: string, id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'recaps', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/recaps/${id}`);
+  }
+}
+
+// ---------- Life Events ----------
+export async function listEvents(uid: string, maxItems = 100): Promise<LifeEvent[]> {
+  return listUserSub<LifeEvent>(uid, 'events', 'date', 'desc', maxItems);
+}
+
+export async function saveEvent(
+  uid: string,
+  item: Omit<LifeEvent, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+  existingId?: string
+): Promise<string> {
+  const id = existingId || safeId('evt');
+  try {
+    const payload = {
+      title: clampStr(item.title, LIMITS.eventTitle) || 'Milestone',
+      date: item.date,
+      description: clampStr(item.description, LIMITS.eventDescription),
+      isImportant: Boolean(item.isImportant),
+    };
+    if (existingId) {
+      await updateDoc(doc(db, 'users', uid, 'events', id), { ...payload, updatedAt: serverTimestamp() });
+    } else {
+      await setDoc(doc(db, 'users', uid, 'events', id), {
+        ownerId: uid,
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `users/${uid}/events/${id}`);
+  }
+}
+
+export async function deleteEvent(uid: string, id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'events', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/events/${id}`);
+  }
+}
+
+// ---------- Export All User Data ----------
+export async function exportAllUserData(uid: string): Promise<Record<string, unknown>> {
+  const [profile, journals, conversations, memories, moods, media, reminders, goals, recaps, events] =
+    await Promise.all([
+      getUserProfile(uid),
+      listJournals(uid, 500),
+      listConversations(uid, 200),
+      listMemories(uid, 300),
+      listMoods(uid, 500),
+      listMedia(uid, 300),
+      listReminders(uid, 200),
+      listGoals(uid, 100),
+      listRecaps(uid, 100),
+      listEvents(uid, 200),
+    ]);
+
+  const conversationsWithMessages = await Promise.all(
+    conversations.map(async (conv) => ({
+      ...conv,
+      messages: await listMessages(uid, conv.id, 300),
+    }))
+  );
+
+  return {
+    exportedAt: new Date().toISOString(),
+    profile,
+    journals,
+    conversations: conversationsWithMessages,
+    memories,
+    moods,
+    media,
+    reminders,
+    goals,
+    recaps,
+    events,
+  };
+}
+
+// ---------- Delete All User Firestore Data (client-side cascade) ----------
+export async function deleteAllUserData(uid: string): Promise<void> {
+  const subcollections = [
+    'journals',
+    'memories',
+    'moods',
+    'media',
+    'reminders',
+    'goals',
+    'recaps',
+    'events',
+    'settings',
+  ];
+
+  // First delete conversations & nested messages
+  const convs = await listConversations(uid, 300);
+  for (const conv of convs) {
+    await deleteConversation(uid, conv.id);
+  }
+
+  for (const sub of subcollections) {
+    const snap = await getDocs(query(collection(db, 'users', uid, sub), limit(300)));
+    const batch = writeBatch(db);
+    snap.docs.forEach((d) => batch.delete(d.ref));
+    if (!snap.empty) await batch.commit();
+  }
+
+  await deleteDoc(doc(db, 'users', uid));
+}

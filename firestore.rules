@@ -1,0 +1,460 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Shared Primitives ----------
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isValidDateString(s) {
+      return s is string && s.size() == 10 && s.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+    function isValidMonthKey(s) {
+      return s is string && s.size() == 7 && s.matches('^\\d{4}-\\d{2}$');
+    }
+    function isValidTimeString(s) {
+      return s is string && s.size() == 5 && s.matches('^\\d{2}:\\d{2}$');
+    }
+    function isValidMood(m) {
+      return m in ['happy', 'excited', 'peaceful', 'grateful', 'neutral', 'sad', 'anxious', 'stressed', 'angry', 'confused'];
+    }
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    // ---------- Validation Blueprints ----------
+    function isValidUserProfile(data, userId) {
+      return data.ownerId is string && data.ownerId == userId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() <= 200
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSettings(data, userId) {
+      return data.ownerId is string && data.ownerId == userId
+        && data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 40
+        && data.theme in ['light', 'dark', 'system']
+        && data.personality in ['Friendly', 'Supportive', 'Calm', 'Motivational', 'Thoughtful', 'Direct']
+        && data.writingStyle in ['Conversational', 'Simple English', 'Detailed storytelling', 'Emotional', 'Concise']
+        && data.language is string && data.language.size() >= 2 && data.language.size() <= 40
+        && (!('ttsVoice' in data) || data.ttsVoice in ['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr'])
+        && data.notificationsEnabled is bool
+        && data.memoryEnabled is bool
+        && data.journalContextEnabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidJournal(data, userId) {
+      return data.ownerId is string && data.ownerId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.content is string && data.content.size() <= 50000
+        && (!('summary' in data) || (data.summary is string && data.summary.size() <= 800))
+        && isValidDateString(data.date)
+        && isValidMood(data.mood)
+        && (!('moodIntensity' in data) || (data.moodIntensity is int && data.moodIntensity >= 1 && data.moodIntensity <= 10))
+        && (!('tags' in data) || isBoundedStringList(data.tags, 12))
+        && (!('mediaIds' in data) || isBoundedStringList(data.mediaIds, 20))
+        && (!('sourceConversationId' in data) || (data.sourceConversationId is string && data.sourceConversationId.size() <= 128))
+        && data.isDraft is bool
+        && data.isFavorite is bool
+        && (!('wordCount' in data) || (data.wordCount is int && data.wordCount >= 0 && data.wordCount <= 50000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data, userId) {
+      return data.ownerId is string && data.ownerId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.lastMessagePreview is string && data.lastMessagePreview.size() <= 300
+        && data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 50000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data, userId) {
+      return data.ownerId is string && data.ownerId == userId
+        && data.role in ['user', 'assistant']
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 20000
+        && (!('isVoice' in data) || data.isVoice is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMemory(data, userId) {
+      return data.ownerId is string && data.ownerId == userId
+        && data.category in ['preference', 'event', 'goal', 'topic', 'relationship', 'fact', 'summary']
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 600
+        && data.approved is bool
+        && data.source in ['manual', 'ai_suggested']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMoodRecord(data, userId) {
+      return data.ownerId is string && data.ownerId == userId
+        && isValidDateString(data.date)
+        && isValidMood(data.mood)
+        && data.intensity is int && data.intensity >= 1 && data.intensity <= 10
+        && (!('note' in data) || (data.note is string && data.note.size() <= 1200))
+        && data.isAiSuggested is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMediaItem(data, userId) {
+      return data.ownerId is string && data.ownerId == userId
+        && data.type in ['photo', 'video', 'audio']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1000))
+        && data.mimeType is string && data.mimeType.size() <= 120
+        && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 524288000
+        && (!('storageUrl' in data) || (data.storageUrl is string && data.storageUrl.size() <= 2000))
+        && (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 500))
+        && isValidDateString(data.date)
+        && isValidMonthKey(data.monthKey)
+        && data.year is int && data.year >= 1970 && data.year <= 2100
+        && data.isFavorite is bool
+        && (!('durationSeconds' in data) || (data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 86400))
+        && (!('transcript' in data) || (data.transcript is string && data.transcript.size() <= 30000))
+        && (!('aiSummary' in data) || (data.aiSummary is string && data.aiSummary.size() <= 3000))
+        && (!('aiEvents' in data) || isBoundedStringList(data.aiEvents, 15))
+        && (!('aiThemes' in data) || isBoundedStringList(data.aiThemes, 12))
+        && (!('aiSuggestedMood' in data) || (data.aiSuggestedMood is string && data.aiSuggestedMood.size() <= 30))
+        && (!('aiSuggestedTags' in data) || isBoundedStringList(data.aiSuggestedTags, 12))
+        && (!('aiDraft' in data) || (data.aiDraft is string && data.aiDraft.size() <= 20000))
+        && data.processingStatus in ['none', 'processing', 'completed', 'error']
+        && (!('processingError' in data) || (data.processingError is string && data.processingError.size() <= 500))
+        && (!('journalId' in data) || (data.journalId is string && data.journalId.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReminder(data, userId) {
+      return data.ownerId is string && data.ownerId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.type in ['journal', 'video', 'mood', 'custom']
+        && isValidDateString(data.date)
+        && isValidTimeString(data.time)
+        && data.repeat in ['none', 'daily', 'weekly', 'monthly']
+        && data.completed is bool
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGoal(data, userId) {
+      return data.ownerId is string && data.ownerId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1000))
+        && data.status in ['active', 'completed', 'paused']
+        && data.progress is int && data.progress >= 0 && data.progress <= 100
+        && (!('targetDate' in data) || (data.targetDate is string && data.targetDate.size() <= 10))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRecap(data, userId) {
+      return data.ownerId is string && data.ownerId == userId
+        && data.periodType in ['weekly', 'monthly']
+        && data.periodKey is string && data.periodKey.size() >= 4 && data.periodKey.size() <= 16
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.story is string && data.story.size() <= 20000
+        && (!('events' in data) || isBoundedStringList(data.events, 20))
+        && (!('highlights' in data) || isBoundedStringList(data.highlights, 20))
+        && (!('achievements' in data) || isBoundedStringList(data.achievements, 20))
+        && (!('moodSummary' in data) || (data.moodSummary is string && data.moodSummary.size() <= 1200))
+        && (!('reflectionPrompt' in data) || (data.reflectionPrompt is string && data.reflectionPrompt.size() <= 600))
+        && (!('mediaIds' in data) || isBoundedStringList(data.mediaIds, 30))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLifeEvent(data, userId) {
+      return data.ownerId is string && data.ownerId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && isValidDateString(data.date)
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1200))
+        && data.isImportant is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---------- User Profile (PII strictly owner-only) ----------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().keys().hasAll(['ownerId', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'displayName', 'email', 'photoURL', 'bio', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'bio', 'email', 'updatedAt']);
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      // ---------- Settings ----------
+      match /settings/{settingId} {
+        allow get: if isValidId(userId) && isValidId(settingId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(settingId)
+          && isValidSettings(incoming(), userId)
+          && incoming().keys().hasAll(['ownerId', 'appName', 'theme', 'personality', 'writingStyle', 'language', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'appName', 'theme', 'personality', 'writingStyle', 'language', 'ttsVoice', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(settingId)
+          && isValidSettings(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['appName', 'theme', 'personality', 'writingStyle', 'language', 'ttsVoice', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(settingId);
+      }
+
+      // ---------- Journals ----------
+      match /journals/{journalId} {
+        allow get: if isValidId(userId) && isValidId(journalId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(journalId)
+          && isValidJournal(incoming(), userId)
+          && incoming().keys().hasAll(['ownerId', 'title', 'content', 'date', 'mood', 'isDraft', 'isFavorite', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'title', 'content', 'summary', 'date', 'mood', 'moodIntensity', 'tags', 'mediaIds', 'sourceConversationId', 'isDraft', 'isFavorite', 'wordCount', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(journalId)
+          && isValidJournal(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'summary', 'date', 'mood', 'moodIntensity', 'tags', 'mediaIds', 'sourceConversationId', 'isDraft', 'isFavorite', 'wordCount', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(journalId);
+      }
+
+      // ---------- Conversations & Messages ----------
+      match /conversations/{conversationId} {
+        allow get: if isValidId(userId) && isValidId(conversationId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(conversationId)
+          && isValidConversation(incoming(), userId)
+          && incoming().keys().hasAll(['ownerId', 'title', 'lastMessagePreview', 'messageCount', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'title', 'lastMessagePreview', 'messageCount', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(conversationId)
+          && isValidConversation(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'lastMessagePreview', 'messageCount', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(conversationId);
+
+        match /messages/{messageId} {
+          allow get: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId) && isOwner(userId);
+          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId) && isValidId(conversationId) && isValidId(messageId)
+            && isValidMessage(incoming(), userId)
+            && exists(/databases/$(database)/documents/users/$(userId)/conversations/$(conversationId))
+            && incoming().keys().hasAll(['ownerId', 'role', 'content', 'createdAt', 'updatedAt'])
+            && incoming().keys().hasOnly(['ownerId', 'role', 'content', 'isVoice', 'createdAt', 'updatedAt'])
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time;
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(userId) && isValidId(conversationId) && isValidId(messageId)
+            && isValidMessage(incoming(), userId)
+            && incoming().ownerId == existing().ownerId
+            && incoming().role == existing().role
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt']);
+          allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(conversationId) && isValidId(messageId);
+        }
+      }
+
+      // ---------- AI Memories ----------
+      match /memories/{memoryId} {
+        allow get: if isValidId(userId) && isValidId(memoryId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(memoryId)
+          && isValidMemory(incoming(), userId)
+          && incoming().keys().hasAll(['ownerId', 'category', 'content', 'approved', 'source', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'category', 'content', 'approved', 'source', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(memoryId)
+          && isValidMemory(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'content', 'approved', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(memoryId);
+      }
+
+      // ---------- Mood Records ----------
+      match /moods/{moodId} {
+        allow get: if isValidId(userId) && isValidId(moodId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(moodId)
+          && isValidMoodRecord(incoming(), userId)
+          && incoming().keys().hasAll(['ownerId', 'date', 'mood', 'intensity', 'isAiSuggested', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'date', 'mood', 'intensity', 'note', 'isAiSuggested', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(moodId)
+          && isValidMoodRecord(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['date', 'mood', 'intensity', 'note', 'isAiSuggested', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(moodId);
+      }
+
+      // ---------- Media (Photos, Video Diaries, Voice Notes) ----------
+      match /media/{mediaId} {
+        allow get: if isValidId(userId) && isValidId(mediaId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(mediaId)
+          && isValidMediaItem(incoming(), userId)
+          && incoming().keys().hasAll(['ownerId', 'type', 'title', 'mimeType', 'sizeBytes', 'date', 'monthKey', 'year', 'isFavorite', 'processingStatus', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'type', 'title', 'description', 'mimeType', 'sizeBytes', 'storageUrl', 'storagePath', 'date', 'monthKey', 'year', 'isFavorite', 'durationSeconds', 'transcript', 'aiSummary', 'aiEvents', 'aiThemes', 'aiSuggestedMood', 'aiSuggestedTags', 'aiDraft', 'processingStatus', 'processingError', 'journalId', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(mediaId)
+          && isValidMediaItem(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().type == existing().type
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'storageUrl', 'storagePath', 'date', 'monthKey', 'year', 'isFavorite', 'durationSeconds', 'transcript', 'aiSummary', 'aiEvents', 'aiThemes', 'aiSuggestedMood', 'aiSuggestedTags', 'aiDraft', 'processingStatus', 'processingError', 'journalId', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(mediaId);
+      }
+
+      // ---------- Reminders ----------
+      match /reminders/{reminderId} {
+        allow get: if isValidId(userId) && isValidId(reminderId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(reminderId)
+          && isValidReminder(incoming(), userId)
+          && incoming().keys().hasAll(['ownerId', 'title', 'type', 'date', 'time', 'repeat', 'completed', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'title', 'type', 'date', 'time', 'repeat', 'completed', 'note', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(reminderId)
+          && isValidReminder(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'type', 'date', 'time', 'repeat', 'completed', 'note', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(reminderId);
+      }
+
+      // ---------- Goals ----------
+      match /goals/{goalId} {
+        allow get: if isValidId(userId) && isValidId(goalId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(goalId)
+          && isValidGoal(incoming(), userId)
+          && incoming().keys().hasAll(['ownerId', 'title', 'status', 'progress', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'title', 'description', 'status', 'progress', 'targetDate', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(goalId)
+          && isValidGoal(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'status', 'progress', 'targetDate', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(goalId);
+      }
+
+      // ---------- Recaps (Weekly Insights & Monthly Stories) ----------
+      match /recaps/{recapId} {
+        allow get: if isValidId(userId) && isValidId(recapId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(recapId)
+          && isValidRecap(incoming(), userId)
+          && incoming().keys().hasAll(['ownerId', 'periodType', 'periodKey', 'title', 'story', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'periodType', 'periodKey', 'title', 'story', 'events', 'highlights', 'achievements', 'moodSummary', 'reflectionPrompt', 'mediaIds', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(recapId)
+          && isValidRecap(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().periodType == existing().periodType
+          && incoming().periodKey == existing().periodKey
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'story', 'events', 'highlights', 'achievements', 'moodSummary', 'reflectionPrompt', 'mediaIds', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(recapId);
+      }
+
+      // ---------- Important Life Events ----------
+      match /events/{eventId} {
+        allow get: if isValidId(userId) && isValidId(eventId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(eventId)
+          && isValidLifeEvent(incoming(), userId)
+          && incoming().keys().hasAll(['ownerId', 'title', 'date', 'isImportant', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'title', 'date', 'description', 'isImportant', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(eventId)
+          && isValidLifeEvent(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'date', 'description', 'isImportant', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(eventId);
+      }
+    }
+  }
+}

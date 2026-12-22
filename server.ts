@@ -1,0 +1,940 @@
+import 'dotenv/config';
+import express, { type Request, type Response, type NextFunction } from 'express';
+import path from 'path';
+import fs from 'fs';
+import multer from 'multer';
+import { z } from 'zod';
+import { createServer as createViteServer } from 'vite';
+import {
+  ai,
+  audioAi,
+  buildCompanionSystemInstruction,
+  extractJsonFromText,
+  isGeminiConfigured,
+  MOOD_OPTIONS,
+  normalizeGeminiError,
+  withRetry,
+} from './server/gemini.ts';
+import { getConfiguredProjectId, requireAuth, type AuthenticatedRequest } from './server/auth.ts';
+
+const app = express();
+const PORT = Number(process.env.PORT) || 3000;
+const isProd = process.env.NODE_ENV === 'production';
+
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '4mb' }));
+
+// Allowed CORS in preview/same-origin; never wildcard on authenticated routes
+app.use((req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+const MAX_VIDEO_BYTES = 45 * 1024 * 1024; // 45 MB limit for inline multimodal analysis
+const MAX_AUDIO_BYTES = 15 * 1024 * 1024; // 15 MB limit for transcription
+
+const uploadVideo = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_VIDEO_BYTES },
+  fileFilter: (_req, file, cb) => {
+    const allowed = [
+      'video/webm',
+      'video/mp4',
+      'video/quicktime',
+      'video/x-matroska',
+      'video/ogg',
+      'video/3gpp',
+    ];
+    if (allowed.some((m) => file.mimetype.toLowerCase().startsWith(m))) {
+      cb(null, true);
+    } else {
+      cb(new Error(`Unsupported video format (${file.mimetype}). Please use MP4, WebM, MOV, MKV, or OGG.`));
+    }
+  },
+});
+
+const uploadAudio = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_AUDIO_BYTES },
+  fileFilter: (_req, file, cb) => {
+    const allowed = [
+      'audio/webm',
+      'audio/mp3',
+      'audio/mpeg',
+      'audio/wav',
+      'audio/x-wav',
+      'audio/ogg',
+      'audio/mp4',
+      'audio/aac',
+      'audio/m4a',
+      'audio/x-m4a',
+    ];
+    if (allowed.some((m) => file.mimetype.toLowerCase().startsWith(m))) {
+      cb(null, true);
+    } else {
+      cb(new Error(`Unsupported audio format (${file.mimetype}). Please use WebM, MP3, WAV, M4A, or OGG.`));
+    }
+  },
+});
+
+// Simple per-user in-memory sliding-window rate limiter to protect API quota
+const rateBuckets = new Map<string, number[]>();
+function rateLimit(maxPerMinute: number) {
+  return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    const key = `${req.user?.uid || req.ip}:${req.path}`;
+    const now = Date.now();
+    const hits = (rateBuckets.get(key) || []).filter((t) => now - t < 60_000);
+    if (hits.length >= maxPerMinute) {
+      res.status(429).json({
+        error: 'Too many requests in a short time. Please pause for a moment before trying again.',
+      });
+      return;
+    }
+    hits.push(now);
+    rateBuckets.set(key, hits);
+    next();
+  };
+}
+
+// Health check
+app.get('/api/health', (_req: Request, res: Response) => {
+  res.json({
+    status: 'ok',
+    service: 'solis-journal-api',
+    geminiConfigured: isGeminiConfigured(),
+    firebaseProjectId: getConfiguredProjectId(),
+    uptimeSeconds: Math.floor(process.uptime()),
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// Modular AI Avatar capability descriptor (future-ready interface, no fake avatar simulation)
+app.get('/api/ai/avatar-capability', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+  res.json({
+    configured: false,
+    provider: null,
+    capabilities: {
+      animatedExpressions: false,
+      voiceInteraction: true,
+      lipSync: false,
+      facialMovement: false,
+      naturalGestures: false,
+    },
+    notes:
+      'Voice input (speech-to-text) and spoken responses (text-to-speech) are active. An expressive real-time avatar can be connected later via a compatible Live WebRTC avatar provider.',
+  });
+});
+
+const chatRequestSchema = z.object({
+  messages: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        content: z.string().min(1).max(16000),
+      })
+    )
+    .min(1)
+    .max(60),
+  context: z
+    .object({
+      displayName: z.string().max(120).optional(),
+      personality: z.string().max(40).optional(),
+      writingStyle: z.string().max(40).optional(),
+      language: z.string().max(40).optional(),
+      appName: z.string().max(60).optional(),
+      memories: z
+        .array(
+          z.object({
+            category: z.string().max(40),
+            content: z.string().max(600),
+          })
+        )
+        .max(40)
+        .optional(),
+      recentJournals: z
+        .array(
+          z.object({
+            date: z.string().max(20),
+            title: z.string().max(160),
+            mood: z.string().max(30).optional(),
+            summary: z.string().max(500).optional(),
+          })
+        )
+        .max(12)
+        .optional(),
+      recentMoods: z
+        .array(
+          z.object({
+            date: z.string().max(20),
+            mood: z.string().max(30),
+            intensity: z.number().min(1).max(10),
+          })
+        )
+        .max(14)
+        .optional(),
+    })
+    .optional(),
+});
+
+// Streaming AI Companion Chat (SSE)
+app.post('/api/ai/chat', requireAuth, rateLimit(30), async (req: AuthenticatedRequest, res: Response) => {
+  if (!isGeminiConfigured()) {
+    res.status(503).json({
+      error: 'GEMINI_API_KEY is not configured yet. Add it in Settings > Secrets to chat with your companion.',
+    });
+    return;
+  }
+
+  const parsed = chatRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid chat request payload.' });
+    return;
+  }
+
+  const { messages, context } = parsed.data;
+  const systemInstruction = buildCompanionSystemInstruction(context || {});
+
+  // Build stateless multi-turn input steps so edit/regenerate always match the exact transcript
+  const inputSteps: Array<
+    | { type: 'user_input'; content: Array<{ type: 'text'; text: string }> }
+    | { type: 'model_output'; content: Array<{ type: 'text'; text: string }> }
+  > = messages.map((m) =>
+    m.role === 'user'
+      ? { type: 'user_input', content: [{ type: 'text', text: m.content }] }
+      : { type: 'model_output', content: [{ type: 'text', text: m.content }] }
+  );
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  let closed = false;
+  req.on('close', () => {
+    closed = true;
+  });
+
+  const sendEvent = (payload: Record<string, unknown>) => {
+    if (!closed && !res.writableEnded) {
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    }
+  };
+
+  try {
+    const stream = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: inputSteps,
+      system_instruction: systemInstruction,
+      stream: true,
+      store: false,
+      generation_config: { thinking_level: 'low' },
+    });
+
+    let fullText = '';
+    for await (const event of stream) {
+      if (closed) break;
+      if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+        fullText += event.delta.text;
+        sendEvent({ type: 'delta', text: event.delta.text });
+      } else if (event.event_type === 'interaction.completed') {
+        sendEvent({ type: 'done', text: fullText });
+      }
+    }
+    if (!closed) {
+      sendEvent({ type: 'done', text: fullText });
+      res.end();
+    }
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    console.error('Chat stream error:', info.code, info.message);
+    sendEvent({ type: 'error', error: info.message, code: info.code });
+    if (!res.writableEnded) res.end();
+  }
+});
+
+// Convert conversation to editable journal entry
+app.post('/api/ai/generate-journal', requireAuth, rateLimit(15), async (req: AuthenticatedRequest, res: Response) => {
+  if (!isGeminiConfigured()) {
+    res.status(503).json(normalizeGeminiError('missing'));
+    return;
+  }
+
+  const schema = z.object({
+    messages: z
+      .array(z.object({ role: z.enum(['user', 'assistant']), content: z.string().min(1).max(16000) }))
+      .min(1)
+      .max(60),
+    writingStyle: z.string().max(40).optional(),
+    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    language: z.string().max(40).optional(),
+  });
+
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid conversation data for journal generation.' });
+    return;
+  }
+
+  const transcript = parsed.data.messages
+    .map((m) => `${m.role === 'user' ? 'User' : 'Companion'}: ${m.content}`)
+    .join('\n\n');
+
+  try {
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Turn the following conversation into a heartfelt, authentic first-person daily journal entry written from the User's perspective.
+Writing style preference: ${parsed.data.writingStyle || 'Conversational'}.
+Language: ${parsed.data.language || 'English'}.
+STRICT RULE: Never invent events, people, places, or facts that were not mentioned by the User. Only capture what actually appeared in the conversation.
+
+Conversation:
+${transcript}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              title: { type: 'string', description: 'Short natural journal title (3 to 8 words).' },
+              content: { type: 'string', description: 'First-person journal entry capturing events and emotions faithfully.' },
+              summary: { type: 'string', description: '1-2 sentence concise summary.' },
+              mood: { type: 'string', enum: [...MOOD_OPTIONS] },
+              moodIntensity: { type: 'integer', minimum: 1, maximum: 10 },
+              tags: { type: 'array', items: { type: 'string' }, description: 'Up to 6 short lowercase tags.' },
+            },
+            required: ['title', 'content', 'summary', 'mood', 'moodIntensity', 'tags'],
+          },
+        },
+      })
+    );
+
+    const result = extractJsonFromText<{
+      title: string;
+      content: string;
+      summary: string;
+      mood: string;
+      moodIntensity: number;
+      tags: string[];
+    }>(interaction.output_text);
+
+    res.json({
+      ...result,
+      tags: (result.tags || []).slice(0, 8),
+      date: parsed.data.date || new Date().toISOString().slice(0, 10),
+    });
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+
+// Extract candidate memories from conversation (user must approve before saving)
+app.post('/api/ai/extract-memories', requireAuth, rateLimit(15), async (req: AuthenticatedRequest, res: Response) => {
+  if (!isGeminiConfigured()) {
+    res.status(503).json(normalizeGeminiError('missing'));
+    return;
+  }
+
+  const schema = z.object({
+    messages: z
+      .array(z.object({ role: z.enum(['user', 'assistant']), content: z.string().min(1).max(12000) }))
+      .min(1)
+      .max(40),
+    existingMemories: z.array(z.string().max(400)).max(60).optional(),
+  });
+
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid input for memory extraction.' });
+    return;
+  }
+
+  const transcript = parsed.data.messages
+    .filter((m) => m.role === 'user')
+    .map((m) => m.content)
+    .join('\n\n');
+
+  if (!transcript.trim()) {
+    res.json({ suggestions: [] });
+    return;
+  }
+
+  try {
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Extract durable, genuinely useful personal memories explicitly stated by the user below (preferences, important events, goals, recurring topics, important relationships, personal facts).
+Do NOT repeat facts already saved. Do NOT infer or fabricate anything not explicitly stated. Return an empty array if nothing durable was shared.
+
+Already saved memories:
+${(parsed.data.existingMemories || []).map((m) => `- ${m}`).join('\n') || 'None'}
+
+User messages:
+${transcript}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              suggestions: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    category: {
+                      type: 'string',
+                      enum: ['preference', 'event', 'goal', 'topic', 'relationship', 'fact', 'summary'],
+                    },
+                    content: { type: 'string', description: 'Concise factual statement in third or first person.' },
+                  },
+                  required: ['category', 'content'],
+                },
+              },
+            },
+            required: ['suggestions'],
+          },
+        },
+      })
+    );
+
+    const data = extractJsonFromText<{ suggestions: Array<{ category: string; content: string }> }>(
+      interaction.output_text,
+      { suggestions: [] }
+    );
+    res.json({ suggestions: (data.suggestions || []).slice(0, 6) });
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+
+// Suggest mood from text (clearly presented as suggestion, not medical diagnosis)
+app.post('/api/ai/suggest-mood', requireAuth, rateLimit(20), async (req: AuthenticatedRequest, res: Response) => {
+  if (!isGeminiConfigured()) {
+    res.status(503).json(normalizeGeminiError('missing'));
+    return;
+  }
+  const schema = z.object({ text: z.string().min(5).max(16000) });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please write a short reflection first so a mood can be suggested.' });
+    return;
+  }
+
+  try {
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Based only on the tone and wording of the text below, suggest the closest mood label and intensity (1-10), plus a brief gentle reflection note. This is a casual suggestion, never a medical diagnosis.
+
+Text:
+${parsed.data.text}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              mood: { type: 'string', enum: [...MOOD_OPTIONS] },
+              intensity: { type: 'integer', minimum: 1, maximum: 10 },
+              note: { type: 'string', description: 'One warm, non-clinical sentence explaining why this mood fits.' },
+            },
+            required: ['mood', 'intensity', 'note'],
+          },
+        },
+      })
+    );
+    const data = extractJsonFromText(interaction.output_text);
+    res.json(data);
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+
+// Personalized daily reflection prompt
+app.post('/api/ai/reflection-prompt', requireAuth, rateLimit(15), async (req: AuthenticatedRequest, res: Response) => {
+  if (!isGeminiConfigured()) {
+    res.status(503).json(normalizeGeminiError('missing'));
+    return;
+  }
+  const schema = z.object({
+    recentMoods: z.array(z.string().max(40)).max(10).optional(),
+    recentTopics: z.array(z.string().max(120)).max(10).optional(),
+    timeOfDay: z.string().max(30).optional(),
+  });
+  const parsed = schema.safeParse(req.body || {});
+  const data = parsed.success ? parsed.data : {};
+
+  try {
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Write one gentle, deeply thoughtful daily journaling prompt (1-2 short sentences, no quotes, no preamble) appropriate for ${data.timeOfDay || 'today'}.
+Recent moods: ${(data.recentMoods || []).join(', ') || 'none recorded yet'}.
+Recent themes: ${(data.recentTopics || []).join(', ') || 'open-ended'}.`,
+        store: false,
+        generation_config: { thinking_level: 'minimal' },
+      })
+    );
+    res.json({ prompt: (interaction.output_text || '').trim() });
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+
+// Analyze uploaded/recorded Video Diary using Gemini multimodal video understanding
+app.post(
+  '/api/ai/analyze-video',
+  requireAuth,
+  rateLimit(8),
+  (req: Request, res: Response, next: NextFunction) => {
+    uploadVideo.single('video')(req, res, (err: unknown) => {
+      if (err) {
+        const message =
+          err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE'
+            ? 'Video file is too large for inline AI analysis. Please keep recordings under 45 MB.'
+            : err instanceof Error
+              ? err.message
+              : 'Video upload failed.';
+        res.status(400).json({ error: message });
+        return;
+      }
+      next();
+    });
+  },
+  async (req: AuthenticatedRequest, res: Response) => {
+    if (!isGeminiConfigured()) {
+      res.status(503).json(normalizeGeminiError('missing'));
+      return;
+    }
+
+    const file = req.file;
+    if (!file || !file.buffer || file.buffer.length === 0) {
+      res.status(400).json({ error: 'No video file was received.' });
+      return;
+    }
+
+    try {
+      const base64Video = file.buffer.toString('base64');
+      const cleanMime = file.mimetype.split(';')[0].trim() || 'video/webm';
+
+      const interaction = await withRetry(
+        () =>
+          ai.interactions.create({
+            model: 'gemini-helium',
+            input: [
+              {
+                type: 'video',
+                mime_type: cleanMime,
+                data: base64Video,
+              },
+              {
+                type: 'text',
+                text: `Carefully watch and listen to this personal video diary recording.
+Do NOT invent anything that is not actually spoken or clearly visible in the clip. If there is no clear speech, state that honestly in the transcript.
+Return a structured JSON analysis with:
+1. transcript: accurate transcript of spoken content.
+2. summary: concise 2-3 sentence summary.
+3. events: list of notable events or topics mentioned.
+4. emotionalThemes: gentle observations of possible emotional themes (clearly framed as suggestions, not clinical conclusions).
+5. suggestedMood: closest mood label from the allowed list.
+6. suggestedTags: up to 6 concise lowercase tags.
+7. journalDraft: natural first-person diary entry written solely from the recording.`,
+              },
+            ],
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  transcript: { type: 'string' },
+                  summary: { type: 'string' },
+                  events: { type: 'array', items: { type: 'string' } },
+                  emotionalThemes: { type: 'array', items: { type: 'string' } },
+                  suggestedMood: { type: 'string', enum: [...MOOD_OPTIONS] },
+                  suggestedTags: { type: 'array', items: { type: 'string' } },
+                  journalDraft: { type: 'string' },
+                },
+                required: [
+                  'transcript',
+                  'summary',
+                  'events',
+                  'emotionalThemes',
+                  'suggestedMood',
+                  'suggestedTags',
+                  'journalDraft',
+                ],
+              },
+            },
+          }),
+        2
+      );
+
+      const analysis = extractJsonFromText<{
+        transcript: string;
+        summary: string;
+        events: string[];
+        emotionalThemes: string[];
+        suggestedMood: string;
+        suggestedTags: string[];
+        journalDraft: string;
+      }>(interaction.output_text);
+
+      res.json({
+        ...analysis,
+        suggestedTags: (analysis.suggestedTags || []).slice(0, 8),
+        events: (analysis.events || []).slice(0, 10),
+        emotionalThemes: (analysis.emotionalThemes || []).slice(0, 8),
+      });
+    } catch (err) {
+      const info = normalizeGeminiError(err);
+      console.error('Video analysis error:', info.code, info.message);
+      res.status(info.status).json({ error: info.message, code: info.code });
+    }
+  }
+);
+
+// Audio transcription via Gemini 3.5 Transcribe (v1beta audioAi)
+app.post(
+  '/api/ai/transcribe',
+  requireAuth,
+  rateLimit(20),
+  (req: Request, res: Response, next: NextFunction) => {
+    uploadAudio.single('audio')(req, res, (err: unknown) => {
+      if (err) {
+        const message =
+          err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE'
+            ? 'Audio file is too large (max 15 MB).'
+            : err instanceof Error
+              ? err.message
+              : 'Audio upload failed.';
+        res.status(400).json({ error: message });
+        return;
+      }
+      next();
+    });
+  },
+  async (req: AuthenticatedRequest, res: Response) => {
+    if (!isGeminiConfigured()) {
+      res.status(503).json(normalizeGeminiError('missing'));
+      return;
+    }
+
+    const file = req.file;
+    if (!file || !file.buffer.length) {
+      res.status(400).json({ error: 'No audio recording was provided.' });
+      return;
+    }
+
+    try {
+      const cleanMime = file.mimetype.split(';')[0].trim() || 'audio/webm';
+      const interaction = await withRetry(() =>
+        audioAi.interactions.create({
+          model: 'gemini-3.5-transcribe',
+          input: [
+            {
+              type: 'audio',
+              data: file.buffer.toString('base64'),
+              mime_type: cleanMime,
+            },
+            {
+              type: 'text',
+              text: 'Transcribe this audio accurately. Return only the spoken words.',
+            },
+          ],
+          store: false,
+        })
+      );
+
+      res.json({ transcript: (interaction.output_text || '').trim() });
+    } catch (err) {
+      const info = normalizeGeminiError(err);
+      console.error('Transcription error:', info.code, info.message);
+      res.status(info.status).json({ error: info.message, code: info.code });
+    }
+  }
+);
+
+// Text-to-Speech via Gemini 3.8 Flash Lite TTS (v1beta audioAi -> returns WAV base64)
+app.post('/api/ai/tts', requireAuth, rateLimit(20), async (req: AuthenticatedRequest, res: Response) => {
+  if (!isGeminiConfigured()) {
+    res.status(503).json(normalizeGeminiError('missing'));
+    return;
+  }
+
+  const schema = z.object({
+    text: z.string().min(1).max(3500),
+    voice: z.enum(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please provide text to speak (up to 3,500 characters).' });
+    return;
+  }
+
+  try {
+    const interaction = await withRetry(() =>
+      audioAi.interactions.create({
+        model: 'gemini-3.8-flash-lite-tts',
+        input: [
+          {
+            type: 'text',
+            text: parsed.data.text,
+            annotations: [
+              {
+                type: 'speech_metadata',
+                style: 'Warm, calm, gentle conversational companion',
+              },
+            ],
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [
+            {
+              language: 'en-US',
+              voice: parsed.data.voice || 'Kore',
+            },
+          ],
+        },
+        store: false,
+      })
+    );
+
+    const audioData = interaction.output_audio?.data;
+    if (!audioData) {
+      res.status(502).json({ error: 'No audio was returned by the speech service.' });
+      return;
+    }
+
+    res.json({
+      audioBase64: audioData,
+      mimeType: interaction.output_audio?.mime_type || 'audio/wav',
+    });
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    console.error('TTS error:', info.code, info.message);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+
+// Weekly Insights generator
+app.post('/api/ai/weekly-insights', requireAuth, rateLimit(10), async (req: AuthenticatedRequest, res: Response) => {
+  if (!isGeminiConfigured()) {
+    res.status(503).json(normalizeGeminiError('missing'));
+    return;
+  }
+
+  const schema = z.object({
+    periodLabel: z.string().max(60),
+    journals: z.array(
+      z.object({
+        date: z.string(),
+        title: z.string(),
+        mood: z.string().optional(),
+        tags: z.array(z.string()).optional(),
+        excerpt: z.string().max(800),
+      })
+    ),
+    moods: z.array(
+      z.object({
+        date: z.string(),
+        mood: z.string(),
+        intensity: z.number(),
+      })
+    ),
+    goals: z.array(z.object({ title: z.string(), status: z.string(), progress: z.number() })).optional(),
+  });
+
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid insights payload.' });
+    return;
+  }
+
+  if (parsed.data.journals.length === 0 && parsed.data.moods.length === 0) {
+    res.status(400).json({ error: 'Write at least one journal entry or log a mood before generating insights.' });
+    return;
+  }
+
+  try {
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Analyze this user's actual personal records for ${parsed.data.periodLabel}.
+STRICT RULES:
+- Base everything strictly on the records below. Do NOT fabricate events or themes.
+- Present all interpretations warmly as AI-generated reflective suggestions, NOT psychological or medical conclusions.
+
+Journals:
+${JSON.stringify(parsed.data.journals, null, 2)}
+
+Mood check-ins:
+${JSON.stringify(parsed.data.moods, null, 2)}
+
+Goals:
+${JSON.stringify(parsed.data.goals || [], null, 2)}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              summary: { type: 'string' },
+              recurringThemes: { type: 'array', items: { type: 'string' } },
+              moodObservation: { type: 'string' },
+              achievements: { type: 'array', items: { type: 'string' } },
+              gentleSuggestions: { type: 'array', items: { type: 'string' } },
+              reflectionQuestion: { type: 'string' },
+            },
+            required: [
+              'summary',
+              'recurringThemes',
+              'moodObservation',
+              'achievements',
+              'gentleSuggestions',
+              'reflectionQuestion',
+            ],
+          },
+        },
+      })
+    );
+
+    const insights = extractJsonFromText(interaction.output_text);
+    res.json(insights);
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+
+// Monthly Recap story generator (grounded strictly in real entries/events/media metadata)
+app.post('/api/ai/monthly-recap', requireAuth, rateLimit(10), async (req: AuthenticatedRequest, res: Response) => {
+  if (!isGeminiConfigured()) {
+    res.status(503).json(normalizeGeminiError('missing'));
+    return;
+  }
+
+  const schema = z.object({
+    monthLabel: z.string().max(60),
+    journals: z.array(
+      z.object({
+        date: z.string(),
+        title: z.string(),
+        mood: z.string().optional(),
+        excerpt: z.string().max(800),
+      })
+    ),
+    moods: z.array(z.object({ date: z.string(), mood: z.string(), intensity: z.number() })),
+    events: z.array(z.object({ date: z.string(), title: z.string(), description: z.string().optional() })).optional(),
+    mediaTitles: z.array(z.string().max(160)).max(30).optional(),
+  });
+
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid monthly recap payload.' });
+    return;
+  }
+
+  if (
+    parsed.data.journals.length === 0 &&
+    parsed.data.moods.length === 0 &&
+    (parsed.data.events || []).length === 0
+  ) {
+    res.status(400).json({
+      error: `No entries, moods, or events were found for ${parsed.data.monthLabel} yet. Add some memories first.`,
+    });
+    return;
+  }
+
+  try {
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Craft a warm, beautifully written monthly recap for ${parsed.data.monthLabel}.
+STRICT RULE: NEVER fabricate memories, people, trips, or events. Only weave together what is explicitly present below.
+
+Journals:
+${JSON.stringify(parsed.data.journals, null, 2)}
+
+Moods:
+${JSON.stringify(parsed.data.moods, null, 2)}
+
+Important events:
+${JSON.stringify(parsed.data.events || [], null, 2)}
+
+Photo/Video diary titles:
+${JSON.stringify(parsed.data.mediaTitles || [], null, 2)}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              story: { type: 'string', description: 'Warm narrative recap (2-4 paragraphs).' },
+              events: { type: 'array', items: { type: 'string' } },
+              highlights: { type: 'array', items: { type: 'string' } },
+              achievements: { type: 'array', items: { type: 'string' } },
+              moodSummary: { type: 'string' },
+              reflectionPrompt: { type: 'string' },
+            },
+            required: ['title', 'story', 'events', 'highlights', 'achievements', 'moodSummary', 'reflectionPrompt'],
+          },
+        },
+      })
+    );
+
+    const recap = extractJsonFromText(interaction.output_text);
+    res.json(recap);
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+
+// Global error handler for API
+app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  console.error('Unhandled API error:', err);
+  const msg = err instanceof Error ? err.message : 'Internal server error';
+  res.status(500).json({ error: msg });
+});
+
+async function startServer() {
+  if (!isProd) {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    if (fs.existsSync(distDir)) {
+      app.use(express.static(distDir));
+      app.get('*', (_req, res) => {
+        res.sendFile(path.join(distDir, 'index.html'));
+      });
+    }
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Solis server listening on http://localhost:${PORT} (${isProd ? 'production' : 'dev'})`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

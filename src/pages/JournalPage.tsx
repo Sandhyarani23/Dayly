@@ -1,0 +1,634 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Plus,
+  Search,
+  Star,
+  Trash2,
+  Calendar as CalendarIcon,
+  List,
+  Loader2,
+  Sparkles,
+  Image as ImageIcon,
+  X,
+} from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import { useData } from '../contexts/DataContext';
+import { useToast } from '../contexts/ToastContext';
+import { deleteJournal, saveJournal, toggleJournalFavorite } from '../lib/firestore';
+import { suggestMoodFromText } from '../lib/api';
+import { countWords, formatDateLong, formatDateShort, MOOD_MAP, MOODS, todayISO } from '../lib/constants';
+import { VoiceInputButton } from '../components/VoiceInputButton';
+import { InteractiveCalendar } from '../components/InteractiveCalendar';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { SafeImage } from '../components/SafeImage';
+import type { JournalEntry, MoodType } from '../types';
+
+interface JournalPageProps {
+  initialDate?: string;
+  initialJournalId?: string;
+  onConsumeInitial?: () => void;
+}
+
+export function JournalPage({ initialDate, initialJournalId, onConsumeInitial }: JournalPageProps) {
+  const { user } = useAuth();
+  const { journals, moods, media, refreshJournals } = useData();
+  const { showToast } = useToast();
+
+  const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list');
+  const [search, setSearch] = useState('');
+  const [filterDate, setFilterDate] = useState('');
+  const [filterType, setFilterType] = useState<'all' | 'published' | 'drafts' | 'favorites'>('all');
+
+  const [editing, setEditing] = useState<boolean>(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<JournalEntry | null>(null);
+
+  // Editor state
+  const [title, setTitle] = useState('');
+  const [content, setContent] = useState('');
+  const [date, setDate] = useState(todayISO());
+  const [mood, setMood] = useState<MoodType>('peaceful');
+  const [moodIntensity, setMoodIntensity] = useState(6);
+  const [tagsInput, setTagsInput] = useState('');
+  const [mediaIds, setMediaIds] = useState<string[]>([]);
+  const [isFavorite, setIsFavorite] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [suggestingMood, setSuggestingMood] = useState(false);
+  const [aiMoodHint, setAiMoodHint] = useState<string | null>(null);
+  const [showAttachPicker, setShowAttachPicker] = useState(false);
+
+  const openNew = (defaultDate = todayISO()) => {
+    setSelectedId(null);
+    setTitle('');
+    setContent('');
+    setDate(defaultDate);
+    setMood('peaceful');
+    setMoodIntensity(6);
+    setTagsInput('');
+    setMediaIds([]);
+    setIsFavorite(false);
+    setAiMoodHint(null);
+    setEditing(true);
+  };
+
+  const openEntry = (entry: JournalEntry) => {
+    setSelectedId(entry.id);
+    setTitle(entry.title);
+    setContent(entry.content);
+    setDate(entry.date);
+    setMood(entry.mood);
+    setMoodIntensity(entry.moodIntensity || 6);
+    setTagsInput((entry.tags || []).join(', '));
+    setMediaIds(entry.mediaIds || []);
+    setIsFavorite(entry.isFavorite);
+    setAiMoodHint(null);
+    setEditing(true);
+  };
+
+  useEffect(() => {
+    if (initialJournalId) {
+      const found = journals.find((j) => j.id === initialJournalId);
+      if (found) {
+        openEntry(found);
+        onConsumeInitial?.();
+      }
+    } else if (initialDate) {
+      openNew(initialDate);
+      onConsumeInitial?.();
+    }
+  }, [initialJournalId, initialDate, journals, onConsumeInitial]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return journals.filter((j) => {
+      if (filterType === 'published' && j.isDraft) return false;
+      if (filterType === 'drafts' && !j.isDraft) return false;
+      if (filterType === 'favorites' && !j.isFavorite) return false;
+      if (filterDate && j.date !== filterDate) return false;
+      if (!q) return true;
+      return (
+        j.title.toLowerCase().includes(q) ||
+        j.content.toLowerCase().includes(q) ||
+        (j.tags || []).some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  }, [journals, search, filterDate, filterType]);
+
+  const handleSave = async (isDraft: boolean) => {
+    if (!user) return;
+    if (!title.trim() && !content.trim()) {
+      showToast('Write a title or a few words first.', 'info');
+      return;
+    }
+    setSaving(true);
+    try {
+      const tags = tagsInput
+        .split(',')
+        .map((t) => t.trim().toLowerCase())
+        .filter(Boolean)
+        .slice(0, 12);
+      const id = await saveJournal(
+        user.uid,
+        {
+          title: title.trim() || `Reflection · ${formatDateShort(date)}`,
+          content,
+          summary: content.trim().slice(0, 180),
+          date,
+          mood,
+          moodIntensity,
+          tags,
+          mediaIds,
+          isDraft,
+          isFavorite,
+        },
+        selectedId || undefined
+      );
+      setSelectedId(id);
+      await refreshJournals();
+      showToast(isDraft ? 'Draft saved.' : 'Journal entry saved.', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not save entry.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSuggestMood = async () => {
+    if (content.trim().length < 15) {
+      showToast('Write a sentence or two first so a mood can be suggested.', 'info');
+      return;
+    }
+    setSuggestingMood(true);
+    try {
+      const res = await suggestMoodFromText(`${title}\n${content}`);
+      setMood(res.mood);
+      setMoodIntensity(res.intensity);
+      setAiMoodHint(`Suggested: ${MOOD_MAP[res.mood].label} (${res.intensity}/10) — ${res.note}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not suggest mood.', 'error');
+    } finally {
+      setSuggestingMood(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!user || !deleteTarget) return;
+    try {
+      await deleteJournal(user.uid, deleteTarget.id);
+      await refreshJournals();
+      if (selectedId === deleteTarget.id) {
+        setEditing(false);
+        setSelectedId(null);
+      }
+      showToast('Entry deleted.', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not delete entry.', 'error');
+    } finally {
+      setDeleteTarget(null);
+    }
+  };
+
+  const attachedMedia = useMemo(
+    () => media.filter((m) => mediaIds.includes(m.id)),
+    [media, mediaIds]
+  );
+
+  return (
+    <div className="space-y-6">
+      <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h1 className="font-serif-display text-3xl font-normal">Journal</h1>
+          <p className="text-sm text-[#6E6A63] dark:text-[#9EA39C] mt-1">
+            {journals.length} saved {journals.length === 1 ? 'page' : 'pages'} · private to you
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="flex items-center p-1 rounded-lg bg-[#F2F0EB] dark:bg-[#1F2421]">
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                viewMode === 'list' ? 'bg-white dark:bg-[#161917] shadow-sm' : 'text-[#6E6A63]'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+              List
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('calendar')}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                viewMode === 'calendar' ? 'bg-white dark:bg-[#161917] shadow-sm' : 'text-[#6E6A63]'
+              }`}
+            >
+              <CalendarIcon className="w-3.5 h-3.5" />
+              Calendar
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => openNew()}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#2F5D50] hover:bg-[#254B40] dark:bg-[#6BA894] dark:text-[#0F1110] text-white text-sm font-medium transition-colors whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            New entry
+          </button>
+        </div>
+      </header>
+
+      {editing ? (
+        <div className="rounded-2xl border border-[#E6E2DA] dark:border-[#2A302C] bg-white dark:bg-[#161917] p-6 sm:p-8 space-y-5">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setEditing(false)}
+              className="text-xs text-[#6E6A63] dark:text-[#9EA39C] hover:text-[#1C1917] dark:hover:text-[#F3F2EE]"
+            >
+              ← Back to entries
+            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsFavorite((f) => !f)}
+                aria-label="Toggle favorite"
+                className="p-2 rounded-lg hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]"
+              >
+                <Star
+                  className={`w-4 h-4 ${
+                    isFavorite ? 'fill-[#B45309] text-[#B45309]' : 'text-[#6E6A63]'
+                  }`}
+                />
+              </button>
+              {selectedId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const found = journals.find((j) => j.id === selectedId);
+                    if (found) setDeleteTarget(found);
+                  }}
+                  aria-label="Delete entry"
+                  className="p-2 rounded-lg text-[#9F1239] hover:bg-[#FFF5F5] dark:hover:bg-[#2A1517]"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => handleSave(true)}
+                className="px-3.5 py-2 rounded-xl border border-[#E6E2DA] dark:border-[#2A302C] text-xs font-medium hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]"
+              >
+                Save draft
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => handleSave(false)}
+                className="px-4 py-2 rounded-xl bg-[#2F5D50] hover:bg-[#254B40] dark:bg-[#6BA894] dark:text-[#0F1110] text-white text-xs font-medium disabled:opacity-60"
+              >
+                {saving ? 'Saving...' : 'Save entry'}
+              </button>
+            </div>
+          </div>
+
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="Title for today’s reflection..."
+            className="w-full font-serif-display text-2xl sm:text-3xl bg-transparent focus:outline-none placeholder:text-[#6E6A63]/50"
+          />
+
+          <div className="flex flex-wrap items-center gap-3 pb-4 border-b border-[#E6E2DA] dark:border-[#2A302C] text-xs">
+            <input
+              type="date"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+              className="px-3 py-1.5 rounded-lg bg-[#FAF9F6] dark:bg-[#121513] border border-[#E6E2DA] dark:border-[#2A302C] font-mono tabular-nums"
+            />
+            <select
+              value={mood}
+              onChange={(e) => setMood(e.target.value as MoodType)}
+              className="px-3 py-1.5 rounded-lg bg-[#FAF9F6] dark:bg-[#121513] border border-[#E6E2DA] dark:border-[#2A302C]"
+            >
+              {MOODS.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+            <label className="flex items-center gap-2 text-[#6E6A63] dark:text-[#9EA39C]">
+              <span>Intensity</span>
+              <input
+                type="range"
+                min={1}
+                max={10}
+                value={moodIntensity}
+                onChange={(e) => setMoodIntensity(Number(e.target.value))}
+                className="accent-[#2F5D50] w-20"
+              />
+              <span className="font-mono tabular-nums text-[#1C1917] dark:text-[#F3F2EE]">
+                {moodIntensity}/10
+              </span>
+            </label>
+            <button
+              type="button"
+              onClick={handleSuggestMood}
+              disabled={suggestingMood}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E6E2DA] dark:border-[#2A302C] hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]"
+            >
+              {suggestingMood ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+              Suggest mood
+            </button>
+            <VoiceInputButton
+              label="Dictate"
+              onTranscript={(text) => setContent((prev) => (prev ? `${prev}\n\n${text}` : text))}
+            />
+            <button
+              type="button"
+              onClick={() => setShowAttachPicker((s) => !s)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E6E2DA] dark:border-[#2A302C] hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]"
+            >
+              <ImageIcon className="w-3.5 h-3.5" />
+              Attach media ({mediaIds.length})
+            </button>
+          </div>
+
+          {aiMoodHint && (
+            <p className="text-xs text-[#2F5D50] dark:text-[#6BA894] bg-[#E6EFEC]/60 dark:bg-[#1C2E28]/60 px-3.5 py-2 rounded-lg">
+              {aiMoodHint} (AI suggestion, not a medical diagnosis)
+            </p>
+          )}
+
+          {showAttachPicker && (
+            <div className="p-4 rounded-xl bg-[#FAF9F6] dark:bg-[#121513] border border-[#E6E2DA] dark:border-[#2A302C] space-y-2">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-medium">Attach from your gallery</p>
+                <button type="button" onClick={() => setShowAttachPicker(false)}>
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              {media.length === 0 ? (
+                <p className="text-xs text-[#6E6A63]">Upload photos or videos in Gallery or Video diary first.</p>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {media.slice(0, 12).map((item) => {
+                    const checked = mediaIds.includes(item.id);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() =>
+                          setMediaIds((prev) =>
+                            checked ? prev.filter((i) => i !== item.id) : [...prev, item.id]
+                          )
+                        }
+                        className={`p-2 rounded-lg border text-left text-xs transition-colors ${
+                          checked
+                            ? 'border-[#2F5D50] bg-[#E6EFEC] dark:bg-[#1C2E28]'
+                            : 'border-[#E6E2DA] dark:border-[#2A302C]'
+                        }`}
+                      >
+                        <p className="truncate font-medium">{item.title}</p>
+                        <p className="text-[11px] text-[#6E6A63]">{item.type} · {item.date}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          <textarea
+            rows={14}
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+            placeholder="Write what happened, what lingered, and how it felt..."
+            className="w-full bg-transparent text-[15px] leading-[1.8] resize-y focus:outline-none placeholder:text-[#6E6A63]/50"
+          />
+
+          {attachedMedia.length > 0 && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
+              {attachedMedia.map((item) => (
+                <div key={item.id} className="relative rounded-xl overflow-hidden border border-[#E6E2DA] dark:border-[#2A302C]">
+                  {item.type === 'photo' && item.storageUrl ? (
+                    <SafeImage src={item.storageUrl} alt={item.title} className="w-full h-28 object-cover" />
+                  ) : (
+                    <div className="h-28 flex flex-col items-center justify-center p-2 bg-[#F2F0EB] dark:bg-[#1F2421] text-xs text-center">
+                      <span className="font-medium truncate w-full">{item.title}</span>
+                      <span className="text-[11px] text-[#6E6A63]">{item.type}</span>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setMediaIds((prev) => prev.filter((id) => id !== item.id))}
+                    aria-label="Remove attachment"
+                    className="absolute top-1.5 right-1.5 p-1 rounded-full bg-black/60 text-white"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-[#E6E2DA] dark:border-[#2A302C]">
+            <input
+              type="text"
+              value={tagsInput}
+              onChange={(e) => setTagsInput(e.target.value)}
+              placeholder="Tags (e.g. gratitude, family, work)"
+              className="flex-1 text-xs bg-transparent focus:outline-none text-[#6E6A63] dark:text-[#9EA39C]"
+            />
+            <span className="text-xs font-mono tabular-nums text-[#6E6A63] dark:text-[#9EA39C]">
+              {countWords(content)} words
+            </span>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-5">
+          {/* Filters */}
+          <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+            <div className="flex items-center gap-2 flex-1">
+              <div className="relative flex-1 max-w-sm">
+                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#6E6A63]" />
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search entries or tags..."
+                  className="w-full pl-9 pr-3 py-2 rounded-xl bg-white dark:bg-[#161917] border border-[#E6E2DA] dark:border-[#2A302C] text-sm focus:outline-none focus:border-[#2F5D50]"
+                />
+              </div>
+              <input
+                type="date"
+                value={filterDate}
+                onChange={(e) => setFilterDate(e.target.value)}
+                className="px-3 py-2 rounded-xl bg-white dark:bg-[#161917] border border-[#E6E2DA] dark:border-[#2A302C] text-xs font-mono"
+              />
+              {filterDate && (
+                <button
+                  type="button"
+                  onClick={() => setFilterDate('')}
+                  className="text-xs text-[#6E6A63] hover:text-[#1C1917]"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1 p-1 rounded-lg bg-[#F2F0EB] dark:bg-[#1F2421] self-start">
+              {(['all', 'published', 'drafts', 'favorites'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setFilterType(tab)}
+                  className={`px-3 py-1 rounded-md text-xs font-medium capitalize transition-colors ${
+                    filterType === tab ? 'bg-white dark:bg-[#161917] shadow-sm' : 'text-[#6E6A63]'
+                  }`}
+                >
+                  {tab}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {viewMode === 'calendar' ? (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div className="lg:col-span-5">
+                <InteractiveCalendar
+                  journals={journals}
+                  moods={moods}
+                  media={media}
+                  selectedDate={filterDate || todayISO()}
+                  onSelectDate={setFilterDate}
+                />
+              </div>
+              <div className="lg:col-span-7 space-y-3">
+                <p className="text-sm font-medium">{formatDateLong(filterDate || todayISO())}</p>
+                {filtered.length === 0 ? (
+                  <div className="rounded-2xl border border-[#E6E2DA] dark:border-[#2A302C] bg-white dark:bg-[#161917] p-8 text-center">
+                    <p className="text-sm text-[#6E6A63] mb-3">No journal entries match this date.</p>
+                    <button
+                      type="button"
+                      onClick={() => openNew(filterDate || todayISO())}
+                      className="text-sm font-medium text-[#2F5D50] dark:text-[#6BA894] hover:underline"
+                    >
+                      Write an entry for this day
+                    </button>
+                  </div>
+                ) : (
+                  filtered.map((entry) => (
+                    <article
+                      key={entry.id}
+                      onClick={() => openEntry(entry)}
+                      className="cursor-pointer rounded-2xl border border-[#E6E2DA] dark:border-[#2A302C] bg-white dark:bg-[#161917] p-5 hover:border-[#2F5D50]/50 transition-colors"
+                    >
+                      <div className="flex items-center gap-2 text-xs text-[#6E6A63] dark:text-[#9EA39C] mb-1">
+                        <span className="font-mono tabular-nums">{entry.date}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{MOOD_MAP[entry.mood]?.label}</span>
+                        {entry.isDraft && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>Draft</span>
+                          </>
+                        )}
+                      </div>
+                      <h3 className="font-serif-display text-xl font-medium">{entry.title}</h3>
+                      <p className="text-sm text-[#6E6A63] dark:text-[#9EA39C] line-clamp-2 mt-1.5">
+                        {entry.summary || entry.content}
+                      </p>
+                    </article>
+                  ))
+                )}
+              </div>
+            </div>
+          ) : filtered.length === 0 ? (
+            <div className="rounded-2xl border border-[#E6E2DA] dark:border-[#2A302C] bg-white dark:bg-[#161917] p-12 text-center">
+              <p className="font-serif-display text-xl mb-2">No entries found</p>
+              <p className="text-sm text-[#6E6A63] dark:text-[#9EA39C] mb-5">
+                Start writing a daily reflection or adjust your filters.
+              </p>
+              <button
+                type="button"
+                onClick={() => openNew()}
+                className="px-4 py-2 rounded-xl bg-[#2F5D50] text-white text-sm font-medium"
+              >
+                Write your first entry
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {filtered.map((entry) => (
+                <article
+                  key={entry.id}
+                  className="rounded-2xl border border-[#E6E2DA] dark:border-[#2A302C] bg-white dark:bg-[#161917] p-5 flex flex-col justify-between gap-4 hover:border-[#2F5D50]/50 transition-colors"
+                >
+                  <button type="button" onClick={() => openEntry(entry)} className="text-left">
+                    <div className="flex items-center gap-2 text-xs text-[#6E6A63] dark:text-[#9EA39C] mb-1.5">
+                      <span className="font-mono tabular-nums">{formatDateShort(entry.date)}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{MOOD_MAP[entry.mood]?.label}</span>
+                      {entry.isDraft && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>Draft</span>
+                        </>
+                      )}
+                    </div>
+                    <h3 className="font-serif-display text-xl font-medium mb-1.5">{entry.title}</h3>
+                    <p className="text-sm text-[#6E6A63] dark:text-[#9EA39C] line-clamp-3 leading-relaxed">
+                      {entry.content || entry.summary}
+                    </p>
+                  </button>
+
+                  <div className="flex items-center justify-between pt-3 border-t border-[#E6E2DA] dark:border-[#2A302C] text-xs text-[#6E6A63] dark:text-[#9EA39C]">
+                    <span className="truncate">
+                      {(entry.tags || []).length > 0 ? entry.tags!.join(' · ') : `${entry.wordCount || countWords(entry.content)} words`}
+                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!user) return;
+                          await toggleJournalFavorite(user.uid, entry.id, !entry.isFavorite);
+                          await refreshJournals();
+                        }}
+                        aria-label="Favorite entry"
+                        className="p-1.5 rounded hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]"
+                      >
+                        <Star
+                          className={`w-3.5 h-3.5 ${
+                            entry.isFavorite ? 'fill-[#B45309] text-[#B45309]' : ''
+                          }`}
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(entry)}
+                        aria-label="Delete entry"
+                        className="p-1.5 rounded hover:bg-[#FFF5F5] dark:hover:bg-[#2A1517] hover:text-[#9F1239]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete journal entry?"
+        description="This action permanently deletes this journal entry from your account."
+        confirmLabel="Delete"
+        destructive
+        onConfirm={handleDelete}
+        onCancel={() => setDeleteTarget(null)}
+      />
+    </div>
+  );
+}
