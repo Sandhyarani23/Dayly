@@ -80,49 +80,49 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshJournals = useCallback(async () => {
-    if (!uid) return;
+    if (!uid || !emailVerified) return;
     setJournals(await listJournals(uid));
-  }, [uid]);
+  }, [uid, emailVerified]);
 
   const refreshConversations = useCallback(async () => {
-    if (!uid) return;
+    if (!uid || !emailVerified) return;
     setConversations(await listConversations(uid));
-  }, [uid]);
+  }, [uid, emailVerified]);
 
   const refreshMemories = useCallback(async () => {
-    if (!uid) return;
+    if (!uid || !emailVerified) return;
     setMemories(await listMemories(uid));
-  }, [uid]);
+  }, [uid, emailVerified]);
 
   const refreshMoods = useCallback(async () => {
-    if (!uid) return;
+    if (!uid || !emailVerified) return;
     setMoods(await listMoods(uid));
-  }, [uid]);
+  }, [uid, emailVerified]);
 
   const refreshMedia = useCallback(async () => {
-    if (!uid) return;
+    if (!uid || !emailVerified) return;
     setMedia(await listMedia(uid));
-  }, [uid]);
+  }, [uid, emailVerified]);
 
   const refreshReminders = useCallback(async () => {
-    if (!uid) return;
+    if (!uid || !emailVerified) return;
     setReminders(await listReminders(uid));
-  }, [uid]);
+  }, [uid, emailVerified]);
 
   const refreshGoals = useCallback(async () => {
-    if (!uid) return;
+    if (!uid || !emailVerified) return;
     setGoals(await listGoals(uid));
-  }, [uid]);
+  }, [uid, emailVerified]);
 
   const refreshRecaps = useCallback(async () => {
-    if (!uid) return;
+    if (!uid || !emailVerified) return;
     setRecaps(await listRecaps(uid));
-  }, [uid]);
+  }, [uid, emailVerified]);
 
   const refreshEvents = useCallback(async () => {
-    if (!uid) return;
+    if (!uid || !emailVerified) return;
     setEvents(await listEvents(uid));
-  }, [uid]);
+  }, [uid, emailVerified]);
 
   const refreshAll = useCallback(async () => {
     if (!uid || !emailVerified) return;

@@ -5,11 +5,11 @@ import {
   getDoc,
   getDocs,
   limit,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db } from './firebase';
@@ -221,6 +221,38 @@ export async function updateUserSettings(
 }
 
 // ---------- Generic bounded list helper ----------
+function toSortableValue(value: unknown): number | string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'number' || typeof value === 'string') return value;
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === 'object') {
+    if ('toMillis' in value && typeof (value as { toMillis?: unknown }).toMillis === 'function') {
+      return (value as { toMillis: () => number }).toMillis();
+    }
+    if ('seconds' in value && typeof (value as { seconds?: unknown }).seconds === 'number') {
+      return (value as { seconds: number }).seconds * 1000;
+    }
+  }
+  return String(value);
+}
+
+function sortByField<T>(items: T[], field: string, direction: 'asc' | 'desc'): T[] {
+  const factor = direction === 'asc' ? 1 : -1;
+  return [...items].sort((a, b) => {
+    const va = toSortableValue((a as Record<string, unknown>)[field]);
+    const vb = toSortableValue((b as Record<string, unknown>)[field]);
+    if (va === null && vb === null) return 0;
+    if (va === null) return 1;
+    if (vb === null) return -1;
+    if (typeof va === 'number' && typeof vb === 'number') {
+      return (va - vb) * factor;
+    }
+    return String(va).localeCompare(String(vb)) * factor;
+  });
+}
+
+// Single-field where('ownerId', '==', uid) satisfies Firestore list rules statically
+// without requiring undeployed composite indexes for each sort field.
 async function listUserSub<T extends { id: string }>(
   uid: string,
   sub: string,
@@ -230,9 +262,14 @@ async function listUserSub<T extends { id: string }>(
 ): Promise<T[]> {
   const path = `users/${uid}/${sub}`;
   try {
-    const q = query(collection(db, 'users', uid, sub), orderBy(orderField, direction), limit(maxItems));
+    const q = query(
+      collection(db, 'users', uid, sub),
+      where('ownerId', '==', uid),
+      limit(maxItems)
+    );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<T, 'id'>) }) as T);
+    const items = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<T, 'id'>) }) as T);
+    return sortByField(items, orderField, direction);
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -374,9 +411,10 @@ export async function deleteConversation(uid: string, conversationId: string): P
 export async function listMessages(uid: string, conversationId: string, maxItems = 200): Promise<ChatMessage[]> {
   const path = `users/${uid}/conversations/${conversationId}/messages`;
   try {
-    const q = query(collection(db, path), orderBy('createdAt', 'asc'), limit(maxItems));
+    const q = query(collection(db, path), where('ownerId', '==', uid), limit(maxItems));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ChatMessage, 'id'>) }));
+    const items = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ChatMessage, 'id'>) }));
+    return sortByField(items, 'createdAt', 'asc');
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -885,7 +923,9 @@ export async function deleteAllUserData(uid: string): Promise<void> {
   }
 
   for (const sub of subcollections) {
-    const snap = await getDocs(query(collection(db, 'users', uid, sub), limit(300)));
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, sub), where('ownerId', '==', uid), limit(300))
+    );
     const batch = writeBatch(db);
     snap.docs.forEach((d) => batch.delete(d.ref));
     if (!snap.empty) await batch.commit();

@@ -187,7 +187,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const saveProfile = useCallback(
     async (updates: Partial<Pick<UserProfile, 'displayName' | 'bio' | 'photoURL'>>) => {
-      if (!auth.currentUser) return;
+      if (!auth.currentUser || !auth.currentUser.emailVerified) return;
       await updateUserProfile(auth.currentUser.uid, updates);
       if (updates.displayName) {
         try {

@@ -203,7 +203,7 @@ service cloud.firestore {
 
     // ---------- User Profile (PII strictly owner-only) ----------
     match /users/{userId} {
-      allow get: if isValidId(userId) && isOwner(userId);
+      allow get: if isValidId(userId) && isVerifiedOwner(userId);
       allow list: if false;
       allow create: if isVerifiedOwner(userId)
         && isValidId(userId)
@@ -223,8 +223,8 @@ service cloud.firestore {
 
       // ---------- Settings ----------
       match /settings/{settingId} {
-        allow get: if isValidId(userId) && isValidId(settingId) && isOwner(userId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(settingId) && isVerifiedOwner(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId) && isValidId(settingId)
           && isValidSettings(incoming(), userId)
@@ -244,8 +244,8 @@ service cloud.firestore {
 
       // ---------- Journals ----------
       match /journals/{journalId} {
-        allow get: if isValidId(userId) && isValidId(journalId) && isOwner(userId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(journalId) && isVerifiedOwner(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId) && isValidId(journalId)
           && isValidJournal(incoming(), userId)
@@ -265,8 +265,8 @@ service cloud.firestore {
 
       // ---------- Conversations & Messages ----------
       match /conversations/{conversationId} {
-        allow get: if isValidId(userId) && isValidId(conversationId) && isOwner(userId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(conversationId) && isVerifiedOwner(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId) && isValidId(conversationId)
           && isValidConversation(incoming(), userId)
@@ -284,8 +284,8 @@ service cloud.firestore {
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(conversationId);
 
         match /messages/{messageId} {
-          allow get: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId) && isOwner(userId);
-          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow get: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId) && isVerifiedOwner(userId);
+          allow list: if isValidId(userId) && isValidId(conversationId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
           allow create: if isVerifiedOwner(userId)
             && isValidId(userId) && isValidId(conversationId) && isValidId(messageId)
             && isValidMessage(incoming(), userId)
@@ -308,8 +308,8 @@ service cloud.firestore {
 
       // ---------- AI Memories ----------
       match /memories/{memoryId} {
-        allow get: if isValidId(userId) && isValidId(memoryId) && isOwner(userId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(memoryId) && isVerifiedOwner(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId) && isValidId(memoryId)
           && isValidMemory(incoming(), userId)
@@ -329,8 +329,8 @@ service cloud.firestore {
 
       // ---------- Mood Records ----------
       match /moods/{moodId} {
-        allow get: if isValidId(userId) && isValidId(moodId) && isOwner(userId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(moodId) && isVerifiedOwner(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId) && isValidId(moodId)
           && isValidMoodRecord(incoming(), userId)
@@ -350,8 +350,8 @@ service cloud.firestore {
 
       // ---------- Media (Photos, Video Diaries, Voice Notes) ----------
       match /media/{mediaId} {
-        allow get: if isValidId(userId) && isValidId(mediaId) && isOwner(userId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(mediaId) && isVerifiedOwner(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId) && isValidId(mediaId)
           && isValidMediaItem(incoming(), userId)
@@ -372,8 +372,8 @@ service cloud.firestore {
 
       // ---------- Reminders ----------
       match /reminders/{reminderId} {
-        allow get: if isValidId(userId) && isValidId(reminderId) && isOwner(userId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(reminderId) && isVerifiedOwner(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId) && isValidId(reminderId)
           && isValidReminder(incoming(), userId)
@@ -393,8 +393,8 @@ service cloud.firestore {
 
       // ---------- Goals ----------
       match /goals/{goalId} {
-        allow get: if isValidId(userId) && isValidId(goalId) && isOwner(userId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(goalId) && isVerifiedOwner(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId) && isValidId(goalId)
           && isValidGoal(incoming(), userId)
@@ -414,8 +414,8 @@ service cloud.firestore {
 
       // ---------- Recaps (Weekly Insights & Monthly Stories) ----------
       match /recaps/{recapId} {
-        allow get: if isValidId(userId) && isValidId(recapId) && isOwner(userId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(recapId) && isVerifiedOwner(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId) && isValidId(recapId)
           && isValidRecap(incoming(), userId)
@@ -437,8 +437,8 @@ service cloud.firestore {
 
       // ---------- Important Life Events ----------
       match /events/{eventId} {
-        allow get: if isValidId(userId) && isValidId(eventId) && isOwner(userId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(eventId) && isVerifiedOwner(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId) && isValidId(eventId)
           && isValidLifeEvent(incoming(), userId)
