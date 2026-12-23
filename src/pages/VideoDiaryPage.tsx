@@ -12,18 +12,30 @@ import {
   Star,
   Sparkles,
   Camera,
+  AlertCircle,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
 import { useToast } from '../contexts/ToastContext';
 import {
   deleteMediaRecord,
+  getUserFriendlyError,
   saveJournal,
-  saveMediaItem,
+  upsertMediaItem,
   updateMediaItemFields,
 } from '../lib/firestore';
-import { deleteUserMediaFile, uploadUserMedia } from '../lib/mediaStorage';
-import { analyzeVideoFile } from '../lib/api';
+import {
+  deleteUserMediaFile,
+  MAX_MEDIA_BYTES,
+  normalizeMediaMimeType,
+  uploadUserMedia,
+  type CloudinaryResourceType,
+} from '../lib/mediaStorage';
+import {
+  analyzeVideoFile,
+  getMediaStorageStatus,
+  type MediaStorageStatus,
+} from '../lib/api';
 import {
   ASSETS,
   formatBytes,
@@ -69,11 +81,44 @@ export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
   const [runAiAnalysis, setRunAiAnalysis] = useState(true);
   const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [workflowStep, setWorkflowStep] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // Track current clip's ID and upload result so retries never duplicate metadata or re-upload
+  const pendingMediaIdRef = useRef<string | null>(null);
+  const uploadedAssetRef = useRef<{
+    mediaId: string;
+    storageUrl: string;
+    storagePath: string;
+    storageProvider: 'cloudinary';
+    cloudinaryAssetId: string;
+    cloudinaryPublicId: string;
+    cloudinaryResourceType: CloudinaryResourceType;
+    cloudinaryFormat: string;
+    contentType: string;
+    sizeBytes: number;
+    durationSeconds?: number;
+  } | null>(null);
+  const [storageStatus, setStorageStatus] = useState<MediaStorageStatus | null>(null);
 
   // Selected saved entry
   const [selectedVideo, setSelectedVideo] = useState<MediaItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MediaItem | null>(null);
+
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    getMediaStorageStatus()
+      .then((status) => {
+        if (!cancelled) setStorageStatus(status);
+      })
+      .catch(() => {
+        if (!cancelled) setStorageStatus(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
 
   const stopTimer = () => {
     if (timerRef.current !== null) {
@@ -131,6 +176,9 @@ export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
       stopTimer();
       const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'video/webm' });
       const url = URL.createObjectURL(blob);
+      pendingMediaIdRef.current = null;
+      uploadedAssetRef.current = null;
+      setUploadError(null);
       setCapturedBlob(blob);
       setPreviewUrl(url);
       setRecordState('preview');
@@ -164,6 +212,9 @@ export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
 
   const handleRetake = () => {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
+    pendingMediaIdRef.current = null;
+    uploadedAssetRef.current = null;
+    setUploadError(null);
     setPreviewUrl(null);
     setCapturedBlob(null);
     setElapsedSec(0);
@@ -175,17 +226,25 @@ export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
     const file = e.target.files?.[0];
     if (!file) return;
     e.target.value = '';
-    if (!file.type.startsWith('video/')) {
+    const detectedMime = normalizeMediaMimeType(file.type, file.name);
+    if (!detectedMime.startsWith('video/')) {
       showToast('Please select a valid video file (MP4, WebM, MOV, or MKV).', 'error');
       return;
     }
+    if (file.size > MAX_MEDIA_BYTES) {
+      showToast('Video exceeds the 100 MB cloud storage upload limit.', 'error');
+      return;
+    }
     if (file.size > 45 * 1024 * 1024) {
-      showToast('Video exceeds the 45 MB limit for inline AI video analysis. You can still disable AI analysis or trim the clip.', 'info');
+      showToast('Video exceeds the 45 MB limit for inline AI video analysis. You can still upload it with AI analysis turned off.', 'info');
     }
     stopCameraStream();
     if (previewUrl) URL.revokeObjectURL(previewUrl);
+    pendingMediaIdRef.current = null;
+    uploadedAssetRef.current = null;
+    setUploadError(null);
     setCapturedBlob(file);
-    setCapturedMime(file.type);
+    setCapturedMime(detectedMime);
     setCapturedName(file.name);
     setPreviewUrl(URL.createObjectURL(file));
     setTitle((t) => t || file.name.replace(/\.[^.]+$/, ''));
@@ -195,55 +254,70 @@ export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
   const handleSaveAndAnalyze = async () => {
     if (!user || !capturedBlob) return;
     setBusy(true);
-    const mediaId = safeId('med');
+    setUploadError(null);
+    const mediaId = pendingMediaIdRef.current || safeId('med');
+    pendingMediaIdRef.current = mediaId;
     const entryTitle = title.trim() || `Video diary · ${formatDateShort(date)}`;
-
-    let storageUrl = '';
-    let storagePath = '';
+    const normalizedMime = normalizeMediaMimeType(capturedMime, capturedName) || 'video/webm';
 
     try {
-      setWorkflowStep('Uploading video to private cloud storage...');
-      setUploadPct(0);
-      try {
+      let asset = uploadedAssetRef.current && uploadedAssetRef.current.mediaId === mediaId
+        ? uploadedAssetRef.current
+        : null;
+
+      if (!asset) {
+        setWorkflowStep('Uploading video to Cloudinary...');
+        setUploadPct(0);
         const up = await uploadUserMedia({
           uid: user.uid,
           mediaId,
+          mediaType: 'video',
           file: capturedBlob,
           fileName: capturedName,
-          contentType: capturedMime.split(';')[0] || 'video/webm',
+          contentType: normalizedMime,
           onProgress: (pct) => setUploadPct(pct),
         });
-        storageUrl = up.storageUrl;
-        storagePath = up.storagePath;
-      } catch (uploadErr) {
-        showToast(
-          `${uploadErr instanceof Error ? uploadErr.message : 'Storage upload failed.'} Saving record metadata and continuing AI analysis if selected.`,
-          'info'
-        );
+        asset = {
+          mediaId,
+          storageUrl: up.storageUrl,
+          storagePath: up.storagePath,
+          storageProvider: up.storageProvider,
+          cloudinaryAssetId: up.cloudinaryAssetId,
+          cloudinaryPublicId: up.cloudinaryPublicId,
+          cloudinaryResourceType: up.cloudinaryResourceType,
+          cloudinaryFormat: up.cloudinaryFormat,
+          contentType: up.contentType,
+          sizeBytes: up.sizeBytes,
+          durationSeconds: up.durationSeconds,
+        };
+        uploadedAssetRef.current = asset;
+        setUploadPct(null);
       }
-      setUploadPct(null);
 
-      // Persist initial record
+      // Idempotent create-or-update using the exact same mediaId (no duplicates on retry)
       const shouldAnalyze = runAiAnalysis && capturedBlob.size <= 45 * 1024 * 1024;
-      await saveMediaItem(
-        user.uid,
-        {
-          type: 'video',
-          title: entryTitle,
-          description: '',
-          mimeType: capturedMime.split(';')[0] || 'video/webm',
-          sizeBytes: capturedBlob.size,
-          storageUrl,
-          storagePath,
-          date,
-          monthKey: date.slice(0, 7),
-          year: Number(date.slice(0, 4)),
-          isFavorite: false,
-          durationSeconds: elapsedSec,
-          processingStatus: shouldAnalyze ? 'processing' : 'none',
-        },
-        mediaId
-      );
+      const finalDuration = elapsedSec > 0 ? elapsedSec : Math.round(asset.durationSeconds || 0);
+      setWorkflowStep('Saving video metadata...');
+      await upsertMediaItem(user.uid, mediaId, {
+        type: 'video',
+        title: entryTitle,
+        description: '',
+        mimeType: asset.contentType,
+        sizeBytes: asset.sizeBytes,
+        storageUrl: asset.storageUrl,
+        storagePath: asset.storagePath,
+        storageProvider: asset.storageProvider,
+        cloudinaryAssetId: asset.cloudinaryAssetId,
+        cloudinaryPublicId: asset.cloudinaryPublicId,
+        cloudinaryResourceType: asset.cloudinaryResourceType,
+        cloudinaryFormat: asset.cloudinaryFormat,
+        date,
+        monthKey: date.slice(0, 7),
+        year: Number(date.slice(0, 4)),
+        isFavorite: false,
+        durationSeconds: finalDuration,
+        processingStatus: shouldAnalyze ? 'processing' : 'none',
+      });
 
       if (shouldAnalyze) {
         setWorkflowStep('Analyzing video with Gemini (transcript, themes & journal draft)...');
@@ -260,28 +334,33 @@ export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
             processingStatus: 'completed',
             processingError: '',
           });
-          showToast('Video diary saved and analyzed.', 'success');
+          showToast('Video diary uploaded, saved, and analyzed.', 'success');
         } catch (aiErr) {
-          const errMsg = aiErr instanceof Error ? aiErr.message : 'Video analysis failed.';
+          const errMsg = getUserFriendlyError(aiErr);
           await updateMediaItemFields(user.uid, mediaId, {
             processingStatus: 'error',
             processingError: errMsg,
           });
-          showToast(`Video saved, but AI analysis failed: ${errMsg}`, 'error');
+          showToast(`Video uploaded and saved, but AI analysis failed: ${errMsg}`, 'error');
         }
       } else {
-        showToast('Video diary saved.', 'success');
+        showToast('Video diary uploaded and saved.', 'success');
       }
 
       await refreshMedia();
       if (previewUrl) URL.revokeObjectURL(previewUrl);
+      pendingMediaIdRef.current = null;
+      uploadedAssetRef.current = null;
+      setUploadError(null);
       setPreviewUrl(null);
       setCapturedBlob(null);
       setTitle('');
       setElapsedSec(0);
       setRecordState('idle');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Could not save video diary.', 'error');
+      const msg = getUserFriendlyError(err);
+      setUploadError(msg);
+      showToast(msg, 'error');
     } finally {
       setBusy(false);
       setWorkflowStep(null);
@@ -317,7 +396,10 @@ export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
   const handleDelete = async () => {
     if (!user || !deleteTarget) return;
     try {
-      await deleteUserMediaFile(deleteTarget.storagePath);
+      await deleteUserMediaFile({
+        publicId: deleteTarget.cloudinaryPublicId || deleteTarget.storagePath,
+        resourceType: deleteTarget.cloudinaryResourceType || 'video',
+      });
       await deleteMediaRecord(user.uid, deleteTarget.id);
       if (selectedVideo?.id === deleteTarget.id) setSelectedVideo(null);
       await refreshMedia();
@@ -366,6 +448,26 @@ export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
           )}
         </div>
       </header>
+
+      {storageStatus && (!storageStatus.configured || (storageStatus.warnings && storageStatus.warnings.length > 0)) && (
+        <div className="p-4 rounded-xl border border-[#FDE68A] dark:border-[#6B4F1D] bg-[#FFFBEB] dark:bg-[#241C0F] text-xs text-[#92400E] dark:text-[#FCD34D] flex items-start gap-2.5 leading-relaxed">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-medium">
+              {storageStatus.configured ? 'Cloudinary configuration warning.' : 'Cloudinary media storage is not configured correctly.'}
+            </p>
+            <p className="mt-0.5 opacity-90">
+              {storageStatus.missingKeys.length > 0
+                ? `Add ${storageStatus.missingKeys.join(', ')} to your server environment secrets to enable video uploads and playback. `
+                : ''}
+              {storageStatus.warnings && storageStatus.warnings.length > 0
+                ? `${storageStatus.warnings.join(' ')} `
+                : ''}
+              Firebase stays on the free Spark plan.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Recorder Studio */}
       <section className="rounded-2xl border border-[#E6E2DA] dark:border-[#2A302C] bg-white dark:bg-[#161917] overflow-hidden">
@@ -507,6 +609,12 @@ export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
                 </div>
               </div>
 
+              {uploadError && (
+                <div className="p-3.5 rounded-xl border border-[#FECACA] dark:border-[#5B2127] bg-[#FFF5F5] dark:bg-[#2A1517] text-xs text-[#991B1B] dark:text-[#FCA5A5] leading-relaxed">
+                  {uploadError}
+                </div>
+              )}
+
               {workflowStep && (
                 <div className="p-3.5 rounded-xl bg-[#F5F3EE] dark:bg-[#1F2421] text-xs space-y-2">
                   <div className="flex items-center gap-2">
@@ -598,11 +706,16 @@ export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
                       type="button"
                       onClick={async () => {
                         if (!user) return;
-                        await updateMediaItemFields(user.uid, selectedVideo.id, {
-                          isFavorite: !selectedVideo.isFavorite,
-                        });
-                        setSelectedVideo({ ...selectedVideo, isFavorite: !selectedVideo.isFavorite });
-                        await refreshMedia();
+                        try {
+                          const nextFav = !selectedVideo.isFavorite;
+                          await updateMediaItemFields(user.uid, selectedVideo.id, {
+                            isFavorite: nextFav,
+                          });
+                          setSelectedVideo({ ...selectedVideo, isFavorite: nextFav });
+                          await refreshMedia();
+                        } catch (err) {
+                          showToast(getUserFriendlyError(err), 'error');
+                        }
                       }}
                       className="p-2 rounded-lg hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]"
                     >
@@ -622,7 +735,7 @@ export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
                     />
                   ) : (
                     <div className="p-6 rounded-xl bg-[#F5F3EE] dark:bg-[#1F2421] text-xs text-[#6E6A63] dark:text-[#9EA39C]">
-                      Video playback URL is unavailable because Firebase Storage upload did not complete. Enable Firebase Storage in your Firebase Console to persist original video files across devices.
+                      Video playback URL is unavailable because Cloudinary upload did not complete.
                     </div>
                   )}
 

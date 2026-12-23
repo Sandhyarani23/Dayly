@@ -15,9 +15,6 @@ service cloud.firestore {
     function isVerifiedUser() {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
-    function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
-    }
     function isVerifiedOwner(userId) {
       return isVerifiedUser() && request.auth.uid == userId;
     }
@@ -57,8 +54,12 @@ service cloud.firestore {
         && data.theme in ['light', 'dark', 'system']
         && data.personality in ['Friendly', 'Supportive', 'Calm', 'Motivational', 'Thoughtful', 'Direct']
         && data.writingStyle in ['Conversational', 'Simple English', 'Detailed storytelling', 'Emotional', 'Concise']
+        && (!('responseLength' in data) || data.responseLength in ['balanced', 'short', 'detailed', 'structured'])
+        && (!('customInstructions' in data) || (data.customInstructions is string && data.customInstructions.size() <= 1000))
         && data.language is string && data.language.size() >= 2 && data.language.size() <= 40
         && (!('ttsVoice' in data) || data.ttsVoice in ['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr'])
+        && (!('voiceAccessConsent' in data) || data.voiceAccessConsent in ['unset', 'granted', 'denied'])
+        && (!('autoSpeakReplies' in data) || data.autoSpeakReplies is bool)
         && data.notificationsEnabled is bool
         && data.memoryEnabled is bool
         && data.journalContextEnabled is bool
@@ -98,6 +99,11 @@ service cloud.firestore {
         && data.role in ['user', 'assistant']
         && data.content is string && data.content.size() >= 1 && data.content.size() <= 20000
         && (!('isVoice' in data) || data.isVoice is bool)
+        && (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 180))
+        && (!('attachmentMimeType' in data) || (data.attachmentMimeType is string && data.attachmentMimeType.size() <= 120))
+        && (!('attachmentKind' in data) || data.attachmentKind in ['image', 'video', 'document'])
+        && (!('attachmentUrl' in data) || (data.attachmentUrl is string && data.attachmentUrl.size() <= 2000))
+        && (!('attachmentSizeBytes' in data) || (data.attachmentSizeBytes is int && data.attachmentSizeBytes >= 0 && data.attachmentSizeBytes <= 104857600))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -132,6 +138,11 @@ service cloud.firestore {
         && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 524288000
         && (!('storageUrl' in data) || (data.storageUrl is string && data.storageUrl.size() <= 2000))
         && (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 500))
+        && (!('storageProvider' in data) || data.storageProvider in ['cloudinary'])
+        && (!('cloudinaryAssetId' in data) || (data.cloudinaryAssetId is string && data.cloudinaryAssetId.size() <= 128))
+        && (!('cloudinaryPublicId' in data) || (data.cloudinaryPublicId is string && data.cloudinaryPublicId.size() <= 300))
+        && (!('cloudinaryResourceType' in data) || data.cloudinaryResourceType in ['image', 'video', 'raw'])
+        && (!('cloudinaryFormat' in data) || (data.cloudinaryFormat is string && data.cloudinaryFormat.size() <= 32))
         && isValidDateString(data.date)
         && isValidMonthKey(data.monthKey)
         && data.year is int && data.year >= 1970 && data.year <= 2100
@@ -224,12 +235,12 @@ service cloud.firestore {
       // ---------- Settings ----------
       match /settings/{settingId} {
         allow get: if isValidId(userId) && isValidId(settingId) && isVerifiedOwner(userId);
-        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId) && isValidId(settingId)
           && isValidSettings(incoming(), userId)
           && incoming().keys().hasAll(['ownerId', 'appName', 'theme', 'personality', 'writingStyle', 'language', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'createdAt', 'updatedAt'])
-          && incoming().keys().hasOnly(['ownerId', 'appName', 'theme', 'personality', 'writingStyle', 'language', 'ttsVoice', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'appName', 'theme', 'personality', 'writingStyle', 'responseLength', 'customInstructions', 'language', 'ttsVoice', 'voiceAccessConsent', 'autoSpeakReplies', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'createdAt', 'updatedAt'])
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerifiedOwner(userId)
@@ -238,14 +249,14 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['appName', 'theme', 'personality', 'writingStyle', 'language', 'ttsVoice', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['appName', 'theme', 'personality', 'writingStyle', 'responseLength', 'customInstructions', 'language', 'ttsVoice', 'voiceAccessConsent', 'autoSpeakReplies', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'updatedAt']);
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(settingId);
       }
 
       // ---------- Journals ----------
       match /journals/{journalId} {
         allow get: if isValidId(userId) && isValidId(journalId) && isVerifiedOwner(userId);
-        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId) && isValidId(journalId)
           && isValidJournal(incoming(), userId)
@@ -266,7 +277,7 @@ service cloud.firestore {
       // ---------- Conversations & Messages ----------
       match /conversations/{conversationId} {
         allow get: if isValidId(userId) && isValidId(conversationId) && isVerifiedOwner(userId);
-        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId) && isValidId(conversationId)
           && isValidConversation(incoming(), userId)
@@ -285,13 +296,13 @@ service cloud.firestore {
 
         match /messages/{messageId} {
           allow get: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId) && isVerifiedOwner(userId);
-          allow list: if isValidId(userId) && isValidId(conversationId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
           allow create: if isVerifiedOwner(userId)
             && isValidId(userId) && isValidId(conversationId) && isValidId(messageId)
             && isValidMessage(incoming(), userId)
             && exists(/databases/$(database)/documents/users/$(userId)/conversations/$(conversationId))
             && incoming().keys().hasAll(['ownerId', 'role', 'content', 'createdAt', 'updatedAt'])
-            && incoming().keys().hasOnly(['ownerId', 'role', 'content', 'isVoice', 'createdAt', 'updatedAt'])
+            && incoming().keys().hasOnly(['ownerId', 'role', 'content', 'isVoice', 'attachmentName', 'attachmentMimeType', 'attachmentKind', 'attachmentUrl', 'attachmentSizeBytes', 'createdAt', 'updatedAt'])
             && incoming().createdAt == request.time
             && incoming().updatedAt == request.time;
           allow update: if isVerifiedOwner(userId)
@@ -309,7 +320,7 @@ service cloud.firestore {
       // ---------- AI Memories ----------
       match /memories/{memoryId} {
         allow get: if isValidId(userId) && isValidId(memoryId) && isVerifiedOwner(userId);
-        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId) && isValidId(memoryId)
           && isValidMemory(incoming(), userId)
@@ -330,7 +341,7 @@ service cloud.firestore {
       // ---------- Mood Records ----------
       match /moods/{moodId} {
         allow get: if isValidId(userId) && isValidId(moodId) && isVerifiedOwner(userId);
-        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId) && isValidId(moodId)
           && isValidMoodRecord(incoming(), userId)
@@ -351,12 +362,12 @@ service cloud.firestore {
       // ---------- Media (Photos, Video Diaries, Voice Notes) ----------
       match /media/{mediaId} {
         allow get: if isValidId(userId) && isValidId(mediaId) && isVerifiedOwner(userId);
-        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId) && isValidId(mediaId)
           && isValidMediaItem(incoming(), userId)
           && incoming().keys().hasAll(['ownerId', 'type', 'title', 'mimeType', 'sizeBytes', 'date', 'monthKey', 'year', 'isFavorite', 'processingStatus', 'createdAt', 'updatedAt'])
-          && incoming().keys().hasOnly(['ownerId', 'type', 'title', 'description', 'mimeType', 'sizeBytes', 'storageUrl', 'storagePath', 'date', 'monthKey', 'year', 'isFavorite', 'durationSeconds', 'transcript', 'aiSummary', 'aiEvents', 'aiThemes', 'aiSuggestedMood', 'aiSuggestedTags', 'aiDraft', 'processingStatus', 'processingError', 'journalId', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'type', 'title', 'description', 'mimeType', 'sizeBytes', 'storageUrl', 'storagePath', 'storageProvider', 'cloudinaryAssetId', 'cloudinaryPublicId', 'cloudinaryResourceType', 'cloudinaryFormat', 'date', 'monthKey', 'year', 'isFavorite', 'durationSeconds', 'transcript', 'aiSummary', 'aiEvents', 'aiThemes', 'aiSuggestedMood', 'aiSuggestedTags', 'aiDraft', 'processingStatus', 'processingError', 'journalId', 'createdAt', 'updatedAt'])
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerifiedOwner(userId)
@@ -366,14 +377,14 @@ service cloud.firestore {
           && incoming().type == existing().type
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'storageUrl', 'storagePath', 'date', 'monthKey', 'year', 'isFavorite', 'durationSeconds', 'transcript', 'aiSummary', 'aiEvents', 'aiThemes', 'aiSuggestedMood', 'aiSuggestedTags', 'aiDraft', 'processingStatus', 'processingError', 'journalId', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'storageUrl', 'storagePath', 'storageProvider', 'cloudinaryAssetId', 'cloudinaryPublicId', 'cloudinaryResourceType', 'cloudinaryFormat', 'date', 'monthKey', 'year', 'isFavorite', 'durationSeconds', 'transcript', 'aiSummary', 'aiEvents', 'aiThemes', 'aiSuggestedMood', 'aiSuggestedTags', 'aiDraft', 'processingStatus', 'processingError', 'journalId', 'updatedAt']);
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(mediaId);
       }
 
       // ---------- Reminders ----------
       match /reminders/{reminderId} {
         allow get: if isValidId(userId) && isValidId(reminderId) && isVerifiedOwner(userId);
-        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId) && isValidId(reminderId)
           && isValidReminder(incoming(), userId)
@@ -394,7 +405,7 @@ service cloud.firestore {
       // ---------- Goals ----------
       match /goals/{goalId} {
         allow get: if isValidId(userId) && isValidId(goalId) && isVerifiedOwner(userId);
-        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId) && isValidId(goalId)
           && isValidGoal(incoming(), userId)
@@ -415,7 +426,7 @@ service cloud.firestore {
       // ---------- Recaps (Weekly Insights & Monthly Stories) ----------
       match /recaps/{recapId} {
         allow get: if isValidId(userId) && isValidId(recapId) && isVerifiedOwner(userId);
-        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId) && isValidId(recapId)
           && isValidRecap(incoming(), userId)
@@ -438,7 +449,7 @@ service cloud.firestore {
       // ---------- Important Life Events ----------
       match /events/{eventId} {
         allow get: if isValidId(userId) && isValidId(eventId) && isVerifiedOwner(userId);
-        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId) && isValidId(eventId)
           && isValidLifeEvent(incoming(), userId)

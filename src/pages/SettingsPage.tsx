@@ -8,11 +8,20 @@ import {
   LANGUAGES,
   MEMORY_CATEGORIES,
   PERSONALITIES,
+  RESPONSE_LENGTHS,
   TTS_VOICES,
   WRITING_STYLES,
 } from '../lib/constants';
+import { getSavedVoiceConsent, setLocalVoiceConsent } from '../components/VoiceInputButton';
 import { ConfirmDialog } from '../components/ConfirmDialog';
-import type { MemoryCategory, PersonalityType, TtsVoice, WritingStyleType } from '../types';
+import type {
+  MemoryCategory,
+  PersonalityType,
+  ResponseLengthType,
+  TtsVoice,
+  VoiceAccessConsent,
+  WritingStyleType,
+} from '../types';
 
 export function SettingsPage() {
   const { user, profile, settings, saveProfile, saveSettings, deleteAccount } = useAuth();
@@ -30,8 +39,14 @@ export function SettingsPage() {
   const [theme, setTheme] = useState(settings.theme);
   const [personality, setPersonality] = useState<PersonalityType>(settings.personality);
   const [writingStyle, setWritingStyle] = useState<WritingStyleType>(settings.writingStyle);
+  const [responseLength, setResponseLength] = useState<ResponseLengthType>(settings.responseLength || 'balanced');
+  const [customInstructions, setCustomInstructions] = useState(settings.customInstructions || '');
   const [language, setLanguage] = useState(settings.language || 'English');
   const [ttsVoice, setTtsVoice] = useState<TtsVoice>(settings.ttsVoice || 'Kore');
+  const [voiceAccessConsent, setVoiceAccessConsent] = useState<VoiceAccessConsent>(
+    getSavedVoiceConsent(user?.uid, settings.voiceAccessConsent)
+  );
+  const [autoSpeakReplies, setAutoSpeakReplies] = useState(Boolean(settings.autoSpeakReplies));
   const [memoryEnabled, setMemoryEnabled] = useState(settings.memoryEnabled);
   const [journalContextEnabled, setJournalContextEnabled] = useState(settings.journalContextEnabled);
   const [notificationsEnabled, setNotificationsEnabled] = useState(settings.notificationsEnabled);
@@ -65,13 +80,18 @@ export function SettingsPage() {
     e.preventDefault();
     setSavingPrefs(true);
     try {
+      setLocalVoiceConsent(user?.uid, voiceAccessConsent);
       await saveSettings({
         appName: appName.trim() || 'Solis',
         theme,
         personality,
         writingStyle,
+        responseLength,
+        customInstructions: customInstructions.trim(),
         language,
         ttsVoice,
+        voiceAccessConsent,
+        autoSpeakReplies,
         memoryEnabled,
         journalContextEnabled,
         notificationsEnabled,
@@ -263,9 +283,61 @@ export function SettingsPage() {
               ))}
             </select>
           </div>
+          <div>
+            <label className="text-xs text-[#6E6A63] block mb-1">Response length &amp; style</label>
+            <select
+              value={responseLength}
+              onChange={(e) => setResponseLength(e.target.value as ResponseLengthType)}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-[#E6E2DA] dark:border-[#2A302C] bg-[#FAF9F6] dark:bg-[#121513] text-sm"
+            >
+              {RESPONSE_LENGTHS.map((r) => (
+                <option key={r.value} value={r.value}>
+                  {r.label} — {r.desc}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="text-xs text-[#6E6A63] block mb-1">Voice / microphone access</label>
+            <select
+              value={voiceAccessConsent}
+              onChange={(e) => setVoiceAccessConsent(e.target.value as VoiceAccessConsent)}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-[#E6E2DA] dark:border-[#2A302C] bg-[#FAF9F6] dark:bg-[#121513] text-sm"
+            >
+              <option value="unset">Ask once when talking to companion</option>
+              <option value="granted">Allowed &amp; remembered</option>
+              <option value="denied">Off (do not prompt)</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label className="text-xs text-[#6E6A63] block mb-1">
+            Custom instructions — how you want your AI companion to behave
+          </label>
+          <textarea
+            rows={3}
+            maxLength={1000}
+            value={customInstructions}
+            onChange={(e) => setCustomInstructions(e.target.value)}
+            placeholder="e.g. Speak gently like a thoughtful mentor, ask one reflective follow-up question, avoid overly cheerful clichés..."
+            className="w-full px-3.5 py-2.5 rounded-xl border border-[#E6E2DA] dark:border-[#2A302C] bg-[#FAF9F6] dark:bg-[#121513] text-sm leading-relaxed"
+          />
+          <p className="text-[11px] text-[#6E6A63] mt-1 text-right font-mono tabular-nums">
+            {customInstructions.length}/1000
+          </p>
         </div>
 
         <div className="space-y-3 pt-3 border-t border-[#E6E2DA] dark:border-[#2A302C] text-sm">
+          <label className="flex items-center gap-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoSpeakReplies}
+              onChange={(e) => setAutoSpeakReplies(e.target.checked)}
+              className="accent-[#2F5D50]"
+            />
+            <span>Automatically read new companion replies aloud</span>
+          </label>
           <label className="flex items-center gap-3 cursor-pointer">
             <input
               type="checkbox"

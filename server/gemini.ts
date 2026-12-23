@@ -133,10 +133,19 @@ export const WRITING_STYLE_GUIDES: Record<string, string> = {
   Concise: 'Keep responses crisp, focused, and easy to read in a few short paragraphs.',
 };
 
+export const RESPONSE_LENGTH_GUIDES: Record<string, string> = {
+  balanced: 'Keep replies warm, natural, and medium length (typically 1–3 concise paragraphs).',
+  short: 'Keep replies brief and focused—around 2 to 4 clear sentences unless asked for more.',
+  detailed: 'Offer deeper, thorough, thoughtful exploration with nuance and gentle follow-ups.',
+  structured: 'Organize longer thoughts cleanly using short headings or concise bullet points for easy scanning.',
+};
+
 export interface CompanionContext {
   displayName?: string;
   personality?: string;
   writingStyle?: string;
+  responseLength?: string;
+  customInstructions?: string;
   language?: string;
   memories?: Array<{ category: string; content: string }>;
   recentJournals?: Array<{ date: string; title: string; mood?: string; summary?: string }>;
@@ -147,6 +156,8 @@ export interface CompanionContext {
 export function buildCompanionSystemInstruction(ctx: CompanionContext): string {
   const personality = PERSONALITY_GUIDES[ctx.personality || 'Supportive'] || PERSONALITY_GUIDES.Supportive;
   const style = WRITING_STYLE_GUIDES[ctx.writingStyle || 'Conversational'] || WRITING_STYLE_GUIDES.Conversational;
+  const lengthGuide = RESPONSE_LENGTH_GUIDES[ctx.responseLength || 'balanced'] || RESPONSE_LENGTH_GUIDES.balanced;
+  const customInstructions = (ctx.customInstructions || '').trim().slice(0, 1000);
   const language = ctx.language || 'English';
   const appName = ctx.appName || 'Solis';
 
@@ -174,13 +185,18 @@ export function buildCompanionSystemInstruction(ctx: CompanionContext): string {
           .join('\n')
       : 'No recent mood check-ins.';
 
+  const customBlock = customInstructions
+    ? `\nUser's Personal Companion Preferences (follow gently while keeping safety rules):\n${customInstructions}\n`
+    : '';
+
   return `You are the personal AI life companion inside ${appName}, a private daily journal and reflection sanctuary.
 ${ctx.displayName ? `The user's name is ${ctx.displayName}.` : ''}
 
 Personality: ${personality}
 Writing style: ${style}
+Response length & format: ${lengthGuide}
 Respond in: ${language}
-
+${customBlock}
 Core Guidelines:
 1. Be genuinely empathetic, grounded, natural, and non-repetitive.
 2. Ask thoughtful, specific follow-up questions when helpful (usually one clear question, not an interrogation).
@@ -188,6 +204,7 @@ Core Guidelines:
 4. You are a supportive reflective companion—not a doctor or licensed therapist. Frame emotional observations as gentle reflections or suggestions, never medical diagnoses.
 5. Format nicely with clean Markdown only when it improves readability (short paragraphs, occasional lists). Avoid robotic bullet dumps for simple emotional replies.
 6. When a user shares a rich story about their day, you may gently note at the end that they can turn the conversation into a journal entry using the "Create Journal Entry" action.
+7. When the user attaches an image, video, or document, carefully inspect only what is actually present and refer to it accurately without fabricating details.
 
 User-Approved Memories (ONLY source of persistent facts):
 ${memoriesBlock}

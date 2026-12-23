@@ -25,6 +25,10 @@ export type WritingStyleType =
   | 'Emotional'
   | 'Concise';
 
+export type ResponseLengthType = 'balanced' | 'short' | 'detailed' | 'structured';
+
+export type VoiceAccessConsent = 'unset' | 'granted' | 'denied';
+
 export type TtsVoice = 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
 
 export type MemoryCategory =
@@ -66,8 +70,12 @@ export interface UserSettings {
   theme: 'light' | 'dark' | 'system';
   personality: PersonalityType;
   writingStyle: WritingStyleType;
+  responseLength?: ResponseLengthType;
+  customInstructions?: string;
   language: string;
   ttsVoice?: TtsVoice;
+  voiceAccessConsent?: VoiceAccessConsent;
+  autoSpeakReplies?: boolean;
   notificationsEnabled: boolean;
   memoryEnabled: boolean;
   journalContextEnabled: boolean;
@@ -104,12 +112,19 @@ export interface Conversation {
   updatedAt?: unknown;
 }
 
+export type ChatAttachmentKind = 'image' | 'video' | 'document';
+
 export interface ChatMessage {
   id: string;
   ownerId: string;
   role: 'user' | 'assistant';
   content: string;
   isVoice?: boolean;
+  attachmentName?: string;
+  attachmentMimeType?: string;
+  attachmentKind?: ChatAttachmentKind;
+  attachmentUrl?: string;
+  attachmentSizeBytes?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -147,6 +162,11 @@ export interface MediaItem {
   sizeBytes: number;
   storageUrl?: string;
   storagePath?: string;
+  storageProvider?: 'cloudinary';
+  cloudinaryAssetId?: string;
+  cloudinaryPublicId?: string;
+  cloudinaryResourceType?: 'image' | 'video' | 'raw';
+  cloudinaryFormat?: string;
   date: string;
   monthKey: string;
   year: number;

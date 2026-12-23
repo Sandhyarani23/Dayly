@@ -1,4 +1,11 @@
-import type { MemoryCategory, MoodType, PersonalityType, TtsVoice, WritingStyleType } from '../types';
+import type {
+  MemoryCategory,
+  MoodType,
+  PersonalityType,
+  ResponseLengthType,
+  TtsVoice,
+  WritingStyleType,
+} from '../types';
 
 export const ASSETS = {
   heroSanctuary: '/src/assets/images/hero_sanctuary_1797957371375.jpg',
@@ -47,6 +54,13 @@ export const WRITING_STYLES: Array<{ value: WritingStyleType; desc: string }> = 
   { value: 'Detailed storytelling', desc: 'Vivid detail drawn from what you shared' },
   { value: 'Emotional', desc: 'Tender focus on inner feelings' },
   { value: 'Concise', desc: 'Brief and focused paragraphs' },
+];
+
+export const RESPONSE_LENGTHS: Array<{ value: ResponseLengthType; label: string; desc: string }> = [
+  { value: 'balanced', label: 'Balanced', desc: 'Warm, natural medium-length replies' },
+  { value: 'short', label: 'Short & concise', desc: 'Quick 2–4 sentence reflections' },
+  { value: 'detailed', label: 'Detailed & deep', desc: 'Thorough, thoughtful exploration' },
+  { value: 'structured', label: 'Structured', desc: 'Clear headings and bullet takeaways' },
 ];
 
 export const TTS_VOICES: Array<{ value: TtsVoice; desc: string }> = [

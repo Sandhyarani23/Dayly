@@ -266,10 +266,11 @@ export function JournalPage({ initialDate, initialJournalId, onConsumeInitial }:
                     const found = journals.find((j) => j.id === selectedId);
                     if (found) setDeleteTarget(found);
                   }}
-                  aria-label="Delete entry"
-                  className="p-2 rounded-lg text-[#9F1239] hover:bg-[#FFF5F5] dark:hover:bg-[#2A1517]"
+                  aria-label="Delete journal entry"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#FECACA] dark:border-[#5B2127] text-xs font-medium text-[#9F1239] dark:text-[#FCA5A5] hover:bg-[#FFF5F5] dark:hover:bg-[#2A1517] transition-colors"
                 >
-                  <Trash2 className="w-4 h-4" />
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete
                 </button>
               )}
               <button
@@ -369,7 +370,7 @@ export function JournalPage({ initialDate, initialJournalId, onConsumeInitial }:
                 </button>
               </div>
               {media.length === 0 ? (
-                <p className="text-xs text-[#6E6A63]">Upload photos or videos in Gallery or Video diary first.</p>
+                <p className="text-xs text-[#6E6A63]">Upload photos, videos, or audio recordings in Gallery or Video diary first.</p>
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {media.slice(0, 12).map((item) => {
@@ -413,6 +414,13 @@ export function JournalPage({ initialDate, initialJournalId, onConsumeInitial }:
                 <div key={item.id} className="relative rounded-xl overflow-hidden border border-[#E6E2DA] dark:border-[#2A302C]">
                   {item.type === 'photo' && item.storageUrl ? (
                     <SafeImage src={item.storageUrl} alt={item.title} className="w-full h-28 object-cover" />
+                  ) : item.type === 'video' && item.storageUrl ? (
+                    <video src={item.storageUrl} controls preload="metadata" className="w-full h-28 object-cover bg-black" />
+                  ) : item.type === 'audio' && item.storageUrl ? (
+                    <div className="h-28 flex flex-col justify-center gap-2 p-2.5 bg-[#F2F0EB] dark:bg-[#1F2421]">
+                      <span className="text-xs font-medium truncate">{item.title}</span>
+                      <audio src={item.storageUrl} controls preload="metadata" className="w-full h-8" />
+                    </div>
                   ) : (
                     <div className="h-28 flex flex-col items-center justify-center p-2 bg-[#F2F0EB] dark:bg-[#1F2421] text-xs text-center">
                       <span className="font-medium truncate w-full">{item.title}</span>
@@ -523,16 +531,30 @@ export function JournalPage({ initialDate, initialJournalId, onConsumeInitial }:
                       onClick={() => openEntry(entry)}
                       className="cursor-pointer rounded-2xl border border-[#E6E2DA] dark:border-[#2A302C] bg-white dark:bg-[#161917] p-5 hover:border-[#2F5D50]/50 transition-colors"
                     >
-                      <div className="flex items-center gap-2 text-xs text-[#6E6A63] dark:text-[#9EA39C] mb-1">
-                        <span className="font-mono tabular-nums">{entry.date}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{MOOD_MAP[entry.mood]?.label}</span>
-                        {entry.isDraft && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>Draft</span>
-                          </>
-                        )}
+                      <div className="flex items-start justify-between gap-2 mb-1">
+                        <div className="flex items-center gap-2 text-xs text-[#6E6A63] dark:text-[#9EA39C]">
+                          <span className="font-mono tabular-nums">{entry.date}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{MOOD_MAP[entry.mood]?.label}</span>
+                          {entry.isDraft && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>Draft</span>
+                            </>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDeleteTarget(entry);
+                          }}
+                          aria-label="Delete journal entry"
+                          title="Delete entry"
+                          className="p-1.5 rounded hover:bg-[#FFF5F5] dark:hover:bg-[#2A1517] text-[#6E6A63] hover:text-[#9F1239] shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                       <h3 className="font-serif-display text-xl font-medium">{entry.title}</h3>
                       <p className="text-sm text-[#6E6A63] dark:text-[#9EA39C] line-clamp-2 mt-1.5">

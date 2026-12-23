@@ -93,9 +93,11 @@ export function getUserFriendlyError(error: unknown): string {
       const lower = (parsed.error || '').toLowerCase();
       if (lower.includes('permission') || lower.includes('insufficient')) {
         if (parsed.authInfo?.emailVerified === false) {
-          return 'Please verify your email address before saving changes.';
+          return 'Please verify your email address before accessing your private data.';
         }
-        return 'Permission denied while accessing your private data. Please sign in again.';
+        const op = parsed.operationType ? `${parsed.operationType} ` : '';
+        const target = parsed.path ? ` (${op}${parsed.path})` : '';
+        return `Permission denied while accessing your private data${target}. Please refresh and sign in again.`;
       }
       if (lower.includes('quota')) {
         return 'Daily database quota exceeded. It resets at midnight Pacific time.';
@@ -130,11 +132,16 @@ export async function ensureUserProfileAndSettings(params: {
   const profileRef = doc(db, 'users', uid);
   const settingsRef = doc(db, 'users', uid, 'settings', 'preferences');
 
+  let currentOp: OperationType = OperationType.GET;
+  let currentPath = `users/${uid}`;
+
   try {
     const [pSnap, sSnap] = await Promise.all([getDoc(profileRef), getDoc(settingsRef)]);
 
     let profile: UserProfile;
     if (!pSnap.exists()) {
+      currentOp = OperationType.CREATE;
+      currentPath = `users/${uid}`;
       const payload = {
         ownerId: uid,
         displayName: clampStr(params.displayName || 'Friend', LIMITS.displayName) || 'Friend',
@@ -152,14 +159,20 @@ export async function ensureUserProfileAndSettings(params: {
 
     let settings: UserSettings;
     if (!sSnap.exists()) {
+      currentOp = OperationType.CREATE;
+      currentPath = `users/${uid}/settings/preferences`;
       const payload = {
         ownerId: uid,
         appName: 'Solis',
         theme: 'light' as const,
         personality: 'Supportive' as const,
         writingStyle: 'Conversational' as const,
+        responseLength: 'balanced' as const,
+        customInstructions: '',
         language: 'English',
         ttsVoice: 'Kore' as const,
+        voiceAccessConsent: 'unset' as const,
+        autoSpeakReplies: false,
         notificationsEnabled: false,
         memoryEnabled: true,
         journalContextEnabled: true,
@@ -174,7 +187,7 @@ export async function ensureUserProfileAndSettings(params: {
 
     return { profile, settings };
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
+    handleFirestoreError(err, currentOp, currentPath);
   }
 }
 
@@ -209,8 +222,14 @@ export async function updateUserSettings(
     if (updates.theme !== undefined) data.theme = updates.theme;
     if (updates.personality !== undefined) data.personality = updates.personality;
     if (updates.writingStyle !== undefined) data.writingStyle = updates.writingStyle;
+    if (updates.responseLength !== undefined) data.responseLength = updates.responseLength;
+    if (updates.customInstructions !== undefined) {
+      data.customInstructions = clampStr(updates.customInstructions, 1000);
+    }
     if (updates.language !== undefined) data.language = clampStr(updates.language, LIMITS.language) || 'English';
     if (updates.ttsVoice !== undefined) data.ttsVoice = updates.ttsVoice;
+    if (updates.voiceAccessConsent !== undefined) data.voiceAccessConsent = updates.voiceAccessConsent;
+    if (updates.autoSpeakReplies !== undefined) data.autoSpeakReplies = Boolean(updates.autoSpeakReplies);
     if (updates.notificationsEnabled !== undefined) data.notificationsEnabled = Boolean(updates.notificationsEnabled);
     if (updates.memoryEnabled !== undefined) data.memoryEnabled = Boolean(updates.memoryEnabled);
     if (updates.journalContextEnabled !== undefined) data.journalContextEnabled = Boolean(updates.journalContextEnabled);
@@ -425,19 +444,38 @@ export async function addMessage(
   conversationId: string,
   role: 'user' | 'assistant',
   content: string,
-  isVoice = false
+  isVoice = false,
+  attachment?: {
+    name: string;
+    mimeType: string;
+    kind: 'image' | 'video' | 'document';
+    url?: string;
+    sizeBytes?: number;
+  }
 ): Promise<string> {
   const id = safeId('msg');
   const path = `users/${uid}/conversations/${conversationId}/messages/${id}`;
   try {
-    await setDoc(doc(db, 'users', uid, 'conversations', conversationId, 'messages', id), {
+    const payload: Record<string, unknown> = {
       ownerId: uid,
       role,
       content: clampStr(content, LIMITS.messageContent) || '...',
       isVoice: Boolean(isVoice),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (attachment) {
+      payload.attachmentName = clampStr(attachment.name, 180) || 'Attachment';
+      payload.attachmentMimeType = clampStr(attachment.mimeType, 120) || 'application/octet-stream';
+      payload.attachmentKind = attachment.kind;
+      if (attachment.url && attachment.url.startsWith('https://')) {
+        payload.attachmentUrl = clampStr(attachment.url, 2000);
+      }
+      if (typeof attachment.sizeBytes === 'number' && Number.isFinite(attachment.sizeBytes) && attachment.sizeBytes >= 0) {
+        payload.attachmentSizeBytes = Math.min(104857600, Math.round(attachment.sizeBytes));
+      }
+    }
+    await setDoc(doc(db, 'users', uid, 'conversations', conversationId, 'messages', id), payload);
     return id;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
@@ -569,42 +607,82 @@ export async function listMedia(uid: string, maxItems = 150): Promise<MediaItem[
   return listUserSub<MediaItem>(uid, 'media', 'date', 'desc', maxItems);
 }
 
-export async function saveMediaItem(
-  uid: string,
-  item: Omit<MediaItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
-  existingId?: string
-): Promise<string> {
-  const id = existingId || safeId('med');
-  try {
-    const cleanOptional = {
-      description: clampStr(item.description, LIMITS.mediaDescription),
-      storageUrl: clampStr(item.storageUrl, 2000),
-      storagePath: clampStr(item.storagePath, 500),
-      durationSeconds: typeof item.durationSeconds === 'number' ? Math.max(0, item.durationSeconds) : 0,
-      transcript: clampStr(item.transcript, LIMITS.transcript),
-      aiSummary: clampStr(item.aiSummary, LIMITS.aiSummary),
-      aiEvents: clampList(item.aiEvents, LIMITS.aiEventsMax, 180),
-      aiThemes: clampList(item.aiThemes, LIMITS.aiThemesMax, 120),
-      aiSuggestedMood: clampStr(item.aiSuggestedMood, 30),
-      aiSuggestedTags: clampList(item.aiSuggestedTags, LIMITS.aiTagsMax, 40),
-      aiDraft: clampStr(item.aiDraft, LIMITS.aiDraft),
-      processingError: clampStr(item.processingError, 500),
-      journalId: clampStr(item.journalId, LIMITS.id),
-    };
+function buildMediaOptionalFields(
+  item: Omit<MediaItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+) {
+  const rawDuration =
+    typeof item.durationSeconds === 'number' && Number.isFinite(item.durationSeconds)
+      ? Math.max(0, Math.min(86400, item.durationSeconds))
+      : 0;
+  const base: Record<string, unknown> = {
+    description: clampStr(item.description, LIMITS.mediaDescription),
+    storageUrl: clampStr(item.storageUrl, 2000),
+    storagePath: clampStr(item.storagePath, 500),
+    durationSeconds: rawDuration,
+    transcript: clampStr(item.transcript, LIMITS.transcript),
+    aiSummary: clampStr(item.aiSummary, LIMITS.aiSummary),
+    aiEvents: clampList(item.aiEvents, LIMITS.aiEventsMax, 180),
+    aiThemes: clampList(item.aiThemes, LIMITS.aiThemesMax, 120),
+    aiSuggestedMood: clampStr(item.aiSuggestedMood, 30),
+    aiSuggestedTags: clampList(item.aiSuggestedTags, LIMITS.aiTagsMax, 40),
+    aiDraft: clampStr(item.aiDraft, LIMITS.aiDraft),
+    processingError: clampStr(item.processingError, 500),
+    journalId: clampStr(item.journalId, LIMITS.id),
+  };
+  if (item.storageProvider === 'cloudinary') {
+    base.storageProvider = 'cloudinary';
+  }
+  if (item.cloudinaryAssetId !== undefined) {
+    base.cloudinaryAssetId = clampStr(item.cloudinaryAssetId, 128);
+  }
+  if (item.cloudinaryPublicId !== undefined) {
+    base.cloudinaryPublicId = clampStr(item.cloudinaryPublicId, 300);
+  }
+  if (
+    item.cloudinaryResourceType === 'image' ||
+    item.cloudinaryResourceType === 'video' ||
+    item.cloudinaryResourceType === 'raw'
+  ) {
+    base.cloudinaryResourceType = item.cloudinaryResourceType;
+  }
+  if (item.cloudinaryFormat !== undefined) {
+    base.cloudinaryFormat = clampStr(item.cloudinaryFormat, 32);
+  }
+  return base;
+}
 
-    if (existingId) {
-      await updateDoc(doc(db, 'users', uid, 'media', id), {
+/**
+ * Idempotent media metadata writer for callers that pre-generate a mediaId
+ * (so the Storage path and Firestore doc ID match). Checks whether the doc
+ * already exists: creates with setDoc when new, updates with updateDoc on retry.
+ */
+export async function upsertMediaItem(
+  uid: string,
+  mediaId: string,
+  item: Omit<MediaItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+): Promise<string> {
+  const docRef = doc(db, 'users', uid, 'media', mediaId);
+  const path = `users/${uid}/media/${mediaId}`;
+  const cleanOptional = buildMediaOptionalFields(item);
+  let op: OperationType = OperationType.GET;
+
+  try {
+    const existing = await getDoc(docRef);
+    if (existing.exists()) {
+      op = OperationType.UPDATE;
+      await updateDoc(docRef, {
         title: clampStr(item.title, LIMITS.mediaTitle) || 'Untitled memory',
         date: item.date,
         monthKey: item.monthKey,
-        year: item.year,
+        year: Math.round(item.year),
         isFavorite: Boolean(item.isFavorite),
         processingStatus: item.processingStatus,
         ...cleanOptional,
         updatedAt: serverTimestamp(),
       });
     } else {
-      await setDoc(doc(db, 'users', uid, 'media', id), {
+      op = OperationType.CREATE;
+      await setDoc(docRef, {
         ownerId: uid,
         type: item.type,
         title: clampStr(item.title, LIMITS.mediaTitle) || 'Untitled memory',
@@ -612,7 +690,7 @@ export async function saveMediaItem(
         sizeBytes: Math.max(0, Math.round(item.sizeBytes)),
         date: item.date,
         monthKey: item.monthKey,
-        year: item.year,
+        year: Math.round(item.year),
         isFavorite: Boolean(item.isFavorite),
         processingStatus: item.processingStatus,
         ...cleanOptional,
@@ -620,9 +698,41 @@ export async function saveMediaItem(
         updatedAt: serverTimestamp(),
       });
     }
+    return mediaId;
+  } catch (err) {
+    handleFirestoreError(err, op, path);
+  }
+}
+
+export async function saveMediaItem(
+  uid: string,
+  item: Omit<MediaItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+  existingId?: string
+): Promise<string> {
+  const id = existingId || safeId('med');
+  if (existingId) {
+    return upsertMediaItem(uid, id, item);
+  }
+  const cleanOptional = buildMediaOptionalFields(item);
+  try {
+    await setDoc(doc(db, 'users', uid, 'media', id), {
+      ownerId: uid,
+      type: item.type,
+      title: clampStr(item.title, LIMITS.mediaTitle) || 'Untitled memory',
+      mimeType: clampStr(item.mimeType, 120) || 'application/octet-stream',
+      sizeBytes: Math.max(0, Math.round(item.sizeBytes)),
+      date: item.date,
+      monthKey: item.monthKey,
+      year: Math.round(item.year),
+      isFavorite: Boolean(item.isFavorite),
+      processingStatus: item.processingStatus,
+      ...cleanOptional,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
     return id;
   } catch (err) {
-    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `users/${uid}/media/${id}`);
+    handleFirestoreError(err, OperationType.CREATE, `users/${uid}/media/${id}`);
   }
 }
 
@@ -637,6 +747,11 @@ export async function updateMediaItemFields(
       | 'isFavorite'
       | 'storageUrl'
       | 'storagePath'
+      | 'storageProvider'
+      | 'cloudinaryAssetId'
+      | 'cloudinaryPublicId'
+      | 'cloudinaryResourceType'
+      | 'cloudinaryFormat'
       | 'transcript'
       | 'aiSummary'
       | 'aiEvents'
@@ -657,6 +772,23 @@ export async function updateMediaItemFields(
     if (updates.isFavorite !== undefined) data.isFavorite = Boolean(updates.isFavorite);
     if (updates.storageUrl !== undefined) data.storageUrl = clampStr(updates.storageUrl, 2000);
     if (updates.storagePath !== undefined) data.storagePath = clampStr(updates.storagePath, 500);
+    if (updates.storageProvider === 'cloudinary') data.storageProvider = 'cloudinary';
+    if (updates.cloudinaryAssetId !== undefined) {
+      data.cloudinaryAssetId = clampStr(updates.cloudinaryAssetId, 128);
+    }
+    if (updates.cloudinaryPublicId !== undefined) {
+      data.cloudinaryPublicId = clampStr(updates.cloudinaryPublicId, 300);
+    }
+    if (
+      updates.cloudinaryResourceType === 'image' ||
+      updates.cloudinaryResourceType === 'video' ||
+      updates.cloudinaryResourceType === 'raw'
+    ) {
+      data.cloudinaryResourceType = updates.cloudinaryResourceType;
+    }
+    if (updates.cloudinaryFormat !== undefined) {
+      data.cloudinaryFormat = clampStr(updates.cloudinaryFormat, 32);
+    }
     if (updates.transcript !== undefined) data.transcript = clampStr(updates.transcript, LIMITS.transcript);
     if (updates.aiSummary !== undefined) data.aiSummary = clampStr(updates.aiSummary, LIMITS.aiSummary);
     if (updates.aiEvents !== undefined) data.aiEvents = clampList(updates.aiEvents, LIMITS.aiEventsMax, 180);

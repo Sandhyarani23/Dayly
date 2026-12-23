@@ -16,6 +16,13 @@ import {
   withRetry,
 } from './server/gemini.ts';
 import { getConfiguredProjectId, requireAuth, type AuthenticatedRequest } from './server/auth.ts';
+import {
+  createSignedUploadPayload,
+  destroyCloudinaryAsset,
+  getCloudinaryStatus,
+  getUserPublicIdPrefix,
+  isCloudinaryConfigured,
+} from './server/cloudinary.ts';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -78,6 +85,61 @@ const uploadAudio = multer({
   },
 });
 
+const MAX_CHAT_ATTACHMENT_BYTES = 35 * 1024 * 1024; // 35 MB limit for inline multimodal chat attachments
+const CHAT_EXT_MIME_MAP: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  heic: 'image/heic',
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  mkv: 'video/x-matroska',
+  ogg: 'video/ogg',
+  pdf: 'application/pdf',
+  txt: 'text/plain',
+  md: 'text/markdown',
+  csv: 'text/csv',
+  json: 'application/json',
+};
+
+function resolveChatAttachmentMime(rawMime: string, fileName: string): string {
+  const cleaned = (rawMime || '').split(';')[0].trim().toLowerCase();
+  if (
+    cleaned.startsWith('image/') ||
+    cleaned.startsWith('video/') ||
+    cleaned === 'application/pdf' ||
+    cleaned === 'text/plain' ||
+    cleaned === 'text/markdown' ||
+    cleaned === 'text/csv' ||
+    cleaned === 'application/json'
+  ) {
+    return cleaned;
+  }
+  const ext = (fileName || '').split('.').pop()?.toLowerCase() || '';
+  return CHAT_EXT_MIME_MAP[ext] || '';
+}
+
+const uploadChatAttachment = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_CHAT_ATTACHMENT_BYTES },
+  fileFilter: (_req, file, cb) => {
+    const resolved = resolveChatAttachmentMime(file.mimetype, file.originalname);
+    if (resolved) {
+      cb(null, true);
+    } else {
+      cb(
+        new Error(
+          `Unsupported file type (${file.originalname}). Upload an image, video, PDF, TXT, MD, CSV, or JSON file.`
+        )
+      );
+    }
+  },
+});
+
 // Simple per-user in-memory sliding-window rate limiter to protect API quota
 const rateBuckets = new Map<string, number[]>();
 function rateLimit(maxPerMinute: number) {
@@ -103,11 +165,132 @@ app.get('/api/health', (_req: Request, res: Response) => {
     status: 'ok',
     service: 'solis-journal-api',
     geminiConfigured: isGeminiConfigured(),
+    cloudinaryConfigured: isCloudinaryConfigured(),
     firebaseProjectId: getConfiguredProjectId(),
     uptimeSeconds: Math.floor(process.uptime()),
     timestamp: new Date().toISOString(),
   });
 });
+
+// Cloudinary media storage endpoints (signed server-side; API secret never sent to client)
+app.get('/api/media/status', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+  res.json(getCloudinaryStatus());
+});
+
+const signUploadSchema = z.object({
+  mediaId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/, 'Invalid media identifier.'),
+  mediaType: z.enum(['photo', 'video', 'audio']),
+});
+
+app.post(
+  '/api/media/sign-upload',
+  requireAuth,
+  rateLimit(40),
+  (req: AuthenticatedRequest, res: Response) => {
+    if (!req.user?.uid) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!req.user.emailVerified) {
+      res.status(403).json({ error: 'Please verify your email address before uploading media.' });
+      return;
+    }
+    const status = getCloudinaryStatus();
+    if (!status.configured) {
+      const details = [
+        ...(status.missingKeys.length > 0
+          ? [`Add ${status.missingKeys.join(', ')} in your environment secrets.`]
+          : []),
+        ...(status.warnings || []),
+      ].join(' ');
+      res.status(503).json({
+        error: `Cloudinary configuration error: ${details || 'Verify your server environment secrets.'}`,
+        missingKeys: status.missingKeys,
+        warnings: status.warnings || [],
+      });
+      return;
+    }
+
+    const parsed = signUploadSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid upload request.' });
+      return;
+    }
+
+    try {
+      const signed = createSignedUploadPayload({
+        uid: req.user.uid,
+        mediaId: parsed.data.mediaId,
+        mediaType: parsed.data.mediaType,
+      });
+      res.json(signed);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Could not sign upload.' });
+    }
+  }
+);
+
+const deleteMediaSchema = z.object({
+  publicId: z.string().min(1).max(300),
+  resourceType: z.enum(['image', 'video', 'raw']).default('image'),
+});
+
+app.post(
+  '/api/media/delete',
+  requireAuth,
+  rateLimit(40),
+  async (req: AuthenticatedRequest, res: Response) => {
+    if (!req.user?.uid) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!req.user.emailVerified) {
+      res.status(403).json({ error: 'Please verify your email address before deleting media.' });
+      return;
+    }
+    const status = getCloudinaryStatus();
+    if (!status.configured) {
+      const details = [
+        ...(status.missingKeys.length > 0
+          ? [`Missing: ${status.missingKeys.join(', ')}.`]
+          : []),
+        ...(status.warnings || []),
+      ].join(' ');
+      res.status(503).json({
+        error: `Cloudinary configuration error: ${details || 'Verify your server environment secrets.'}`,
+      });
+      return;
+    }
+
+    const parsed = deleteMediaSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid delete request.' });
+      return;
+    }
+
+    const requiredPrefix = getUserPublicIdPrefix(req.user.uid);
+    if (!parsed.data.publicId.startsWith(requiredPrefix) || parsed.data.publicId.includes('..')) {
+      res.status(403).json({
+        error: 'Forbidden: You can only delete media owned by your account.',
+      });
+      return;
+    }
+
+    try {
+      const result = await destroyCloudinaryAsset({
+        uid: req.user.uid,
+        publicId: parsed.data.publicId,
+        resourceType: parsed.data.resourceType,
+      });
+      res.json({ ok: true, result: result.result });
+    } catch (err) {
+      const statusCode = (err as Error & { statusCode?: number }).statusCode || 500;
+      res.status(statusCode).json({
+        error: err instanceof Error ? err.message : 'Could not delete media from Cloudinary.',
+      });
+    }
+  }
+);
 
 // Modular AI Avatar capability descriptor (future-ready interface, no fake avatar simulation)
 app.get('/api/ai/avatar-capability', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
@@ -141,6 +324,8 @@ const chatRequestSchema = z.object({
       displayName: z.string().max(120).optional(),
       personality: z.string().max(40).optional(),
       writingStyle: z.string().max(40).optional(),
+      responseLength: z.enum(['balanced', 'short', 'detailed', 'structured']).optional(),
+      customInstructions: z.string().max(1000).optional(),
       language: z.string().max(40).optional(),
       appName: z.string().max(60).optional(),
       memories: z
@@ -252,6 +437,169 @@ app.post('/api/ai/chat', requireAuth, rateLimit(30), async (req: AuthenticatedRe
     if (!res.writableEnded) res.end();
   }
 });
+
+// Streaming AI Companion Chat with uploaded Image, Video, or Document attachment (SSE)
+app.post(
+  '/api/ai/chat-with-attachment',
+  requireAuth,
+  rateLimit(15),
+  (req: Request, res: Response, next: NextFunction) => {
+    uploadChatAttachment.single('file')(req, res, (err: unknown) => {
+      if (err) {
+        const message =
+          err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE'
+            ? 'Attachment is too large for chat analysis. Please keep files under 35 MB.'
+            : err instanceof Error
+              ? err.message
+              : 'Attachment upload failed.';
+        res.status(400).json({ error: message });
+        return;
+      }
+      next();
+    });
+  },
+  async (req: AuthenticatedRequest, res: Response) => {
+    if (!isGeminiConfigured()) {
+      res.status(503).json({
+        error: 'GEMINI_API_KEY is not configured yet. Add it in Settings > Secrets to chat with your companion.',
+      });
+      return;
+    }
+
+    const file = req.file;
+    if (!file || !file.buffer || file.buffer.length === 0) {
+      res.status(400).json({ error: 'No attachment file was received.' });
+      return;
+    }
+
+    let rawMessages: unknown = [];
+    let rawContext: unknown = undefined;
+    try {
+      rawMessages = JSON.parse(String(req.body?.messages || '[]'));
+      if (req.body?.context) {
+        rawContext = JSON.parse(String(req.body.context));
+      }
+    } catch {
+      res.status(400).json({ error: 'Invalid chat history or context JSON.' });
+      return;
+    }
+
+    const parsed = chatRequestSchema.safeParse({
+      messages: rawMessages,
+      context: rawContext,
+    });
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid chat request payload.' });
+      return;
+    }
+
+    const { messages, context } = parsed.data;
+    const systemInstruction = buildCompanionSystemInstruction(context || {});
+    const resolvedMime = resolveChatAttachmentMime(file.mimetype, file.originalname);
+    const safeFileName = (file.originalname || 'attachment').replace(/[^\w.\- ]/g, '_').slice(0, 120);
+
+    type MultimodalContent =
+      | { type: 'text'; text: string }
+      | { type: 'image'; mime_type: string; data: string }
+      | { type: 'video'; mime_type: string; data: string }
+      | { type: 'document'; mime_type: string; data: string };
+
+    const priorMessages = messages.slice(0, -1);
+    const lastMessage = messages[messages.length - 1];
+    const attachmentParts: MultimodalContent[] = [];
+
+    if (resolvedMime.startsWith('image/')) {
+      attachmentParts.push({
+        type: 'image',
+        mime_type: resolvedMime,
+        data: file.buffer.toString('base64'),
+      });
+    } else if (resolvedMime.startsWith('video/')) {
+      attachmentParts.push({
+        type: 'video',
+        mime_type: resolvedMime,
+        data: file.buffer.toString('base64'),
+      });
+    } else if (resolvedMime === 'application/pdf') {
+      attachmentParts.push({
+        type: 'document',
+        mime_type: 'application/pdf',
+        data: file.buffer.toString('base64'),
+      });
+    } else {
+      const textContent = file.buffer.toString('utf8').slice(0, 40_000);
+      attachmentParts.push({
+        type: 'text',
+        text: `Attached document "${safeFileName}" (${resolvedMime}):\n\n${textContent}`,
+      });
+    }
+
+    const userPrompt = lastMessage?.content || `Please thoughtfully examine and respond to the attached file (${safeFileName}).`;
+    attachmentParts.push({ type: 'text', text: userPrompt });
+
+    const inputSteps: Array<
+      | { type: 'user_input'; content: MultimodalContent[] }
+      | { type: 'model_output'; content: Array<{ type: 'text'; text: string }> }
+    > = [
+      ...priorMessages.map((m) =>
+        m.role === 'user'
+          ? { type: 'user_input' as const, content: [{ type: 'text' as const, text: m.content }] }
+          : { type: 'model_output' as const, content: [{ type: 'text' as const, text: m.content }] }
+      ),
+      {
+        type: 'user_input',
+        content: attachmentParts,
+      },
+    ];
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    let closed = false;
+    req.on('close', () => {
+      closed = true;
+    });
+
+    const sendEvent = (payload: Record<string, unknown>) => {
+      if (!closed && !res.writableEnded) {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      }
+    };
+
+    try {
+      const stream = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: inputSteps,
+        system_instruction: systemInstruction,
+        stream: true,
+        store: false,
+        generation_config: { thinking_level: 'low' },
+      });
+
+      let fullText = '';
+      for await (const event of stream) {
+        if (closed) break;
+        if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+          fullText += event.delta.text;
+          sendEvent({ type: 'delta', text: event.delta.text });
+        } else if (event.event_type === 'interaction.completed') {
+          sendEvent({ type: 'done', text: fullText });
+        }
+      }
+      if (!closed) {
+        sendEvent({ type: 'done', text: fullText });
+        res.end();
+      }
+    } catch (err) {
+      const info = normalizeGeminiError(err);
+      console.error('Chat attachment stream error:', info.code, info.message);
+      sendEvent({ type: 'error', error: info.message, code: info.code });
+      if (!res.writableEnded) res.end();
+    }
+  }
+);
 
 // Convert conversation to editable journal entry
 app.post('/api/ai/generate-journal', requireAuth, rateLimit(15), async (req: AuthenticatedRequest, res: Response) => {

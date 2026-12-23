@@ -1,10 +1,24 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { Upload, Star, Trash2, X, Loader2, Film, Image as ImageIcon } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Upload, Star, Trash2, X, Loader2, Film, Mic, Image as ImageIcon, AlertCircle } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
 import { useToast } from '../contexts/ToastContext';
-import { deleteMediaRecord, saveMediaItem, updateMediaItemFields } from '../lib/firestore';
-import { deleteUserMediaFile, uploadUserMedia } from '../lib/mediaStorage';
+import {
+  deleteMediaRecord,
+  getUserFriendlyError,
+  updateMediaItemFields,
+  upsertMediaItem,
+} from '../lib/firestore';
+import {
+  deleteUserMediaFile,
+  inferMediaKind,
+  MAX_MEDIA_BYTES,
+  normalizeMediaMimeType,
+  uploadUserMedia,
+  type CloudinaryResourceType,
+  type MediaKind,
+} from '../lib/mediaStorage';
+import { getMediaStorageStatus, type MediaStorageStatus } from '../lib/api';
 import { formatBytes, formatDateShort, todayISO } from '../lib/constants';
 import { safeId } from '../lib/validation';
 import { SafeImage } from '../components/SafeImage';
@@ -17,12 +31,46 @@ export function GalleryPage() {
   const { showToast } = useToast();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [typeFilter, setTypeFilter] = useState<'all' | 'photo' | 'video' | 'favorites'>('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'photo' | 'video' | 'audio' | 'favorites'>('all');
   const [monthFilter, setMonthFilter] = useState('');
   const [uploading, setUploading] = useState(false);
   const [uploadPct, setUploadPct] = useState(0);
   const [lightbox, setLightbox] = useState<MediaItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MediaItem | null>(null);
+  const [storageStatus, setStorageStatus] = useState<MediaStorageStatus | null>(null);
+  const [failedUploads, setFailedUploads] = useState<
+    Array<{
+      mediaId: string;
+      file: File;
+      contentType: string;
+      mediaKind: MediaKind;
+      storageUrl?: string;
+      storagePath?: string;
+      storageProvider?: 'cloudinary';
+      cloudinaryAssetId?: string;
+      cloudinaryPublicId?: string;
+      cloudinaryResourceType?: CloudinaryResourceType;
+      cloudinaryFormat?: string;
+      sizeBytes?: number;
+      durationSeconds?: number;
+      error: string;
+    }>
+  >([]);
+
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    getMediaStorageStatus()
+      .then((status) => {
+        if (!cancelled) setStorageStatus(status);
+      })
+      .catch(() => {
+        if (!cancelled) setStorageStatus(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
 
   const months = useMemo(() => {
     const set = new Set<string>();
@@ -34,6 +82,7 @@ export function GalleryPage() {
     return media.filter((m) => {
       if (typeFilter === 'photo' && m.type !== 'photo') return false;
       if (typeFilter === 'video' && m.type !== 'video') return false;
+      if (typeFilter === 'audio' && m.type !== 'audio') return false;
       if (typeFilter === 'favorites' && !m.isFavorite) return false;
       if (monthFilter && m.monthKey !== monthFilter) return false;
       return true;
@@ -50,76 +99,165 @@ export function GalleryPage() {
     return Array.from(map.entries()).sort((a, b) => b[0].localeCompare(a[0]));
   }, [filtered]);
 
-  const handleUploadFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    e.target.value = '';
-    if (!user || files.length === 0) return;
-
+  const processBatch = async (
+    items: Array<{
+      mediaId: string;
+      file: File;
+      contentType: string;
+      mediaKind: MediaKind;
+      storageUrl?: string;
+      storagePath?: string;
+      storageProvider?: 'cloudinary';
+      cloudinaryAssetId?: string;
+      cloudinaryPublicId?: string;
+      cloudinaryResourceType?: CloudinaryResourceType;
+      cloudinaryFormat?: string;
+      sizeBytes?: number;
+      durationSeconds?: number;
+    }>
+  ) => {
+    if (!user || items.length === 0) return;
     setUploading(true);
-    try {
-      for (const file of files) {
-        const isVideo = file.type.startsWith('video/');
-        const isPhoto = file.type.startsWith('image/');
-        if (!isVideo && !isPhoto) {
-          showToast(`Skipped unsupported file: ${file.name}`, 'info');
-          continue;
-        }
-        const mediaId = safeId('med');
-        const date = todayISO();
-        let storageUrl = '';
-        let storagePath = '';
-        try {
-          const res = await uploadUserMedia({
-            uid: user.uid,
-            mediaId,
-            file,
-            fileName: file.name,
-            contentType: file.type,
-            onProgress: (p) => setUploadPct(p),
-          });
-          storageUrl = res.storageUrl;
-          storagePath = res.storagePath;
-        } catch (err) {
-          showToast(
-            err instanceof Error
-              ? err.message
-              : 'Could not upload media file to Firebase Storage.',
-            'error'
-          );
-          continue;
-        }
+    let succeeded = 0;
+    const stillFailed: typeof failedUploads = [];
 
-        await saveMediaItem(
-          user.uid,
-          {
-            type: isVideo ? 'video' : 'photo',
+    try {
+      for (const entry of items) {
+        const { mediaId, file, contentType, mediaKind } = entry;
+        const date = todayISO();
+        let storageUrl = entry.storageUrl || '';
+        let storagePath = entry.storagePath || '';
+        let storageProvider = entry.storageProvider;
+        let cloudinaryAssetId = entry.cloudinaryAssetId;
+        let cloudinaryPublicId = entry.cloudinaryPublicId;
+        let cloudinaryResourceType = entry.cloudinaryResourceType;
+        let cloudinaryFormat = entry.cloudinaryFormat;
+        let sizeBytes = entry.sizeBytes ?? file.size;
+        let durationSeconds = entry.durationSeconds;
+
+        try {
+          if (!storageUrl || !storagePath) {
+            const res = await uploadUserMedia({
+              uid: user.uid,
+              mediaId,
+              mediaType: mediaKind,
+              file,
+              fileName: file.name,
+              contentType,
+              onProgress: (p) => setUploadPct(p),
+            });
+            storageUrl = res.storageUrl;
+            storagePath = res.storagePath;
+            storageProvider = res.storageProvider;
+            cloudinaryAssetId = res.cloudinaryAssetId;
+            cloudinaryPublicId = res.cloudinaryPublicId;
+            cloudinaryResourceType = res.cloudinaryResourceType;
+            cloudinaryFormat = res.cloudinaryFormat;
+            sizeBytes = res.sizeBytes;
+            durationSeconds = res.durationSeconds;
+          }
+
+          await upsertMediaItem(user.uid, mediaId, {
+            type: mediaKind,
             title: file.name.replace(/\.[^.]+$/, '').slice(0, 120) || 'Memory',
             description: '',
-            mimeType: file.type,
-            sizeBytes: file.size,
+            mimeType: contentType,
+            sizeBytes,
             storageUrl,
             storagePath,
+            storageProvider,
+            cloudinaryAssetId,
+            cloudinaryPublicId,
+            cloudinaryResourceType,
+            cloudinaryFormat,
+            durationSeconds:
+              typeof durationSeconds === 'number' && Number.isFinite(durationSeconds)
+                ? Math.round(durationSeconds)
+                : undefined,
             date,
             monthKey: date.slice(0, 7),
             year: Number(date.slice(0, 4)),
             isFavorite: false,
             processingStatus: 'none',
-          },
-          mediaId
-        );
+          });
+          succeeded += 1;
+        } catch (err) {
+          stillFailed.push({
+            mediaId,
+            file,
+            contentType,
+            mediaKind,
+            storageUrl: storageUrl || undefined,
+            storagePath: storagePath || undefined,
+            storageProvider,
+            cloudinaryAssetId,
+            cloudinaryPublicId,
+            cloudinaryResourceType,
+            cloudinaryFormat,
+            sizeBytes,
+            durationSeconds,
+            error: getUserFriendlyError(err),
+          });
+        }
       }
-      await refreshMedia();
-      showToast('Gallery updated.', 'success');
+
+      setFailedUploads(stillFailed);
+      if (succeeded > 0) {
+        await refreshMedia();
+      }
+      if (succeeded > 0 && stillFailed.length === 0) {
+        showToast(`Uploaded ${succeeded} ${succeeded === 1 ? 'file' : 'files'} to your gallery.`, 'success');
+      } else if (succeeded > 0 && stillFailed.length > 0) {
+        showToast(`Uploaded ${succeeded} file(s); ${stillFailed.length} failed.`, 'error');
+      } else if (stillFailed.length > 0) {
+        showToast(stillFailed[0].error, 'error');
+      }
     } finally {
       setUploading(false);
       setUploadPct(0);
     }
   };
 
+  const handleUploadFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (!user || files.length === 0) return;
+
+    const batch: Array<{ mediaId: string; file: File; contentType: string; mediaKind: MediaKind }> = [];
+    for (const file of files) {
+      const contentType = normalizeMediaMimeType(file.type, file.name);
+      if (
+        !contentType.startsWith('image/') &&
+        !contentType.startsWith('video/') &&
+        !contentType.startsWith('audio/')
+      ) {
+        showToast(`Skipped unsupported file: ${file.name}`, 'info');
+        continue;
+      }
+      if (file.size <= 0 || file.size > MAX_MEDIA_BYTES) {
+        showToast(`Skipped ${file.name}: file must be between 1 byte and 100 MB.`, 'error');
+        continue;
+      }
+      batch.push({
+        mediaId: safeId('med'),
+        file,
+        contentType,
+        mediaKind: inferMediaKind(contentType),
+      });
+    }
+    if (batch.length === 0) return;
+    await processBatch(batch);
+  };
+
   const handleDelete = async () => {
     if (!user || !deleteTarget) return;
     try {
-      await deleteUserMediaFile(deleteTarget.storagePath);
+      await deleteUserMediaFile({
+        publicId: deleteTarget.cloudinaryPublicId || deleteTarget.storagePath,
+        resourceType:
+          deleteTarget.cloudinaryResourceType ||
+          (deleteTarget.type === 'photo' ? 'image' : 'video'),
+      });
       await deleteMediaRecord(user.uid, deleteTarget.id);
       if (lightbox?.id === deleteTarget.id) setLightbox(null);
       await refreshMedia();
@@ -135,9 +273,9 @@ export function GalleryPage() {
     <div className="space-y-6">
       <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="font-serif-display text-3xl font-normal">Photo &amp; video gallery</h1>
+          <h1 className="font-serif-display text-3xl font-normal">Media gallery</h1>
           <p className="text-sm text-[#6E6A63] dark:text-[#9EA39C] mt-1">
-            {media.length} saved memories · organized by timeline
+            {media.length} saved memories · photos, videos &amp; voice recordings
           </p>
         </div>
 
@@ -146,7 +284,7 @@ export function GalleryPage() {
             ref={fileInputRef}
             type="file"
             multiple
-            accept="image/*,video/*"
+            accept="image/*,video/*,audio/*"
             onChange={handleUploadFiles}
             className="hidden"
           />
@@ -157,14 +295,34 @@ export function GalleryPage() {
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#2F5D50] hover:bg-[#254B40] dark:bg-[#6BA894] dark:text-[#0F1110] text-white text-sm font-medium disabled:opacity-60"
           >
             {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-            {uploading ? `Uploading ${uploadPct}%` : 'Upload photos or videos'}
+            {uploading ? `Uploading ${uploadPct}%` : 'Upload media'}
           </button>
         </div>
       </header>
 
+      {storageStatus && (!storageStatus.configured || (storageStatus.warnings && storageStatus.warnings.length > 0)) && (
+        <div className="p-4 rounded-xl border border-[#FDE68A] dark:border-[#6B4F1D] bg-[#FFFBEB] dark:bg-[#241C0F] text-xs text-[#92400E] dark:text-[#FCD34D] flex items-start gap-2.5 leading-relaxed">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-medium">
+              {storageStatus.configured ? 'Cloudinary configuration warning.' : 'Cloudinary media storage is not configured correctly.'}
+            </p>
+            <p className="mt-0.5 opacity-90">
+              {storageStatus.missingKeys.length > 0
+                ? `Add ${storageStatus.missingKeys.join(', ')} to your server environment secrets to enable photo, video, and audio uploads. `
+                : ''}
+              {storageStatus.warnings && storageStatus.warnings.length > 0
+                ? `${storageStatus.warnings.join(' ')} `
+                : ''}
+              Firebase stays on the free Spark plan.
+            </p>
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-1 p-1 rounded-lg bg-[#F2F0EB] dark:bg-[#1F2421]">
-          {(['all', 'photo', 'video', 'favorites'] as const).map((tab) => (
+          {(['all', 'photo', 'video', 'audio', 'favorites'] as const).map((tab) => (
             <button
               key={tab}
               type="button"
@@ -173,7 +331,7 @@ export function GalleryPage() {
                 typeFilter === tab ? 'bg-white dark:bg-[#161917] shadow-sm' : 'text-[#6E6A63]'
               }`}
             >
-              {tab === 'all' ? 'All' : `${tab}s`}
+              {tab === 'all' ? 'All' : tab === 'audio' ? 'Audio' : `${tab}s`}
             </button>
           ))}
         </div>
@@ -192,12 +350,40 @@ export function GalleryPage() {
         </select>
       </div>
 
+      {failedUploads.length > 0 && (
+        <div className="p-4 rounded-xl border border-[#FECACA] dark:border-[#5B2127] bg-[#FFF5F5] dark:bg-[#2A1517] text-xs text-[#991B1B] dark:text-[#FCA5A5] space-y-2">
+          <div className="flex items-center justify-between gap-3">
+            <span className="font-medium">
+              {failedUploads.length} {failedUploads.length === 1 ? 'upload' : 'uploads'} failed
+            </span>
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => processBatch(failedUploads)}
+                className="underline font-medium"
+              >
+                Retry failed
+              </button>
+              <button
+                type="button"
+                onClick={() => setFailedUploads([])}
+                className="underline opacity-80"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+          <p className="leading-relaxed">{failedUploads[0].error}</p>
+        </div>
+      )}
+
       {groupedByMonth.length === 0 ? (
         <div className="rounded-2xl border border-[#E6E2DA] dark:border-[#2A302C] bg-white dark:bg-[#161917] p-12 text-center">
           <ImageIcon className="w-7 h-7 mx-auto mb-3 text-[#6E6A63]/60" />
           <p className="font-serif-display text-xl mb-1.5">Your gallery is quiet right now</p>
           <p className="text-sm text-[#6E6A63] dark:text-[#9EA39C]">
-            Upload photos or videos to attach them to journal entries and build monthly recaps.
+            Upload photos, videos, or voice recordings to attach them to journal entries and build monthly recaps.
           </p>
         </div>
       ) : (
@@ -230,6 +416,11 @@ export function GalleryPage() {
                             alt={item.title}
                             className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
                           />
+                        ) : item.type === 'audio' ? (
+                          <div className="w-full h-full flex flex-col items-center justify-center p-3 text-[#6E6A63]">
+                            <Mic className="w-6 h-6 mb-1.5 text-[#2F5D50] dark:text-[#6BA894]" />
+                            <span className="text-xs truncate max-w-full">{item.title}</span>
+                          </div>
                         ) : (
                           <div className="w-full h-full flex flex-col items-center justify-center p-3 text-[#6E6A63]">
                             <Film className="w-6 h-6 mb-1.5" />
@@ -250,8 +441,12 @@ export function GalleryPage() {
                             type="button"
                             onClick={async () => {
                               if (!user) return;
-                              await updateMediaItemFields(user.uid, item.id, { isFavorite: !item.isFavorite });
-                              await refreshMedia();
+                              try {
+                                await updateMediaItemFields(user.uid, item.id, { isFavorite: !item.isFavorite });
+                                await refreshMedia();
+                              } catch (err) {
+                                showToast(getUserFriendlyError(err), 'error');
+                              }
                             }}
                             aria-label="Toggle favorite"
                             className="p-1 rounded hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]"
@@ -303,6 +498,12 @@ export function GalleryPage() {
           >
             {lightbox.type === 'video' && lightbox.storageUrl ? (
               <video src={lightbox.storageUrl} controls autoPlay className="w-full max-h-[75vh] rounded-xl bg-black" />
+            ) : lightbox.type === 'audio' && lightbox.storageUrl ? (
+              <div className="p-8 rounded-2xl bg-[#161917] border border-[#2A302C] flex flex-col items-center gap-4">
+                <Mic className="w-10 h-10 text-[#6BA894]" />
+                <p className="text-white text-sm font-medium">{lightbox.title}</p>
+                <audio src={lightbox.storageUrl} controls autoPlay className="w-full max-w-md" />
+              </div>
             ) : lightbox.storageUrl ? (
               <SafeImage
                 src={lightbox.storageUrl}
@@ -311,7 +512,7 @@ export function GalleryPage() {
               />
             ) : (
               <div className="p-10 rounded-xl bg-[#161917] text-white text-center text-sm">
-                Preview unavailable. Original file is not stored in cloud storage.
+                Preview unavailable. Original file is not stored in Cloudinary yet.
               </div>
             )}
             <div className="flex items-center justify-between text-white/90 text-sm px-1">

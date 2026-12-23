@@ -40,28 +40,46 @@ export async function streamCompanionChat(params: {
     displayName?: string;
     personality?: string;
     writingStyle?: string;
+    responseLength?: string;
+    customInstructions?: string;
     language?: string;
     appName?: string;
     memories?: Array<{ category: string; content: string }>;
     recentJournals?: Array<{ date: string; title: string; mood?: string; summary?: string }>;
     recentMoods?: Array<{ date: string; mood: string; intensity: number }>;
   };
+  attachment?: File;
   onDelta: (chunk: string) => void;
   signal?: AbortSignal;
 }): Promise<string> {
   const headers = await authHeaders();
-  const res = await fetch('/api/ai/chat', {
-    method: 'POST',
-    headers: {
-      ...headers,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      messages: params.messages,
-      context: params.context,
-    }),
-    signal: params.signal,
-  });
+  let res: Response;
+
+  if (params.attachment) {
+    const form = new FormData();
+    form.append('file', params.attachment, params.attachment.name);
+    form.append('messages', JSON.stringify(params.messages));
+    form.append('context', JSON.stringify(params.context));
+    res = await fetch('/api/ai/chat-with-attachment', {
+      method: 'POST',
+      headers,
+      body: form,
+      signal: params.signal,
+    });
+  } else {
+    res = await fetch('/api/ai/chat', {
+      method: 'POST',
+      headers: {
+        ...headers,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        messages: params.messages,
+        context: params.context,
+      }),
+      signal: params.signal,
+    });
+  }
 
   if (!res.ok || !res.body) {
     let msg = `Chat error (${res.status})`;
@@ -237,4 +255,50 @@ export async function generateMonthlyRecap(payload: {
 
 export async function getAvatarCapability(): Promise<AvatarCapability> {
   return apiFetch('/api/ai/avatar-capability');
+}
+
+export interface MediaStorageStatus {
+  configured: boolean;
+  provider: 'cloudinary';
+  missingKeys: string[];
+  warnings?: string[];
+}
+
+export interface CloudinarySignedUpload {
+  cloudName: string;
+  apiKey: string;
+  timestamp: number;
+  signature: string;
+  folder: string;
+  publicId: string;
+  fullPublicId: string;
+  resourceType: 'image' | 'video' | 'raw';
+  overwrite: string;
+  uploadUrl: string;
+}
+
+export async function getMediaStorageStatus(): Promise<MediaStorageStatus> {
+  return apiFetch('/api/media/status');
+}
+
+export async function requestCloudinaryUploadSignature(params: {
+  mediaId: string;
+  mediaType: 'photo' | 'video' | 'audio';
+}): Promise<CloudinarySignedUpload> {
+  return apiFetch('/api/media/sign-upload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+}
+
+export async function deleteCloudinaryMedia(params: {
+  publicId: string;
+  resourceType: 'image' | 'video' | 'raw';
+}): Promise<{ ok: boolean; result: string }> {
+  return apiFetch('/api/media/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
 }

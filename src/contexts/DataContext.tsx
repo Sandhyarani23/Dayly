@@ -129,7 +129,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     setLoading(true);
     setError(null);
     try {
-      const [j, c, m, mo, med, rem, g, rec, ev] = await Promise.all([
+      const results = await Promise.allSettled([
         listJournals(uid),
         listConversations(uid),
         listMemories(uid),
@@ -140,17 +140,23 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         listRecaps(uid),
         listEvents(uid),
       ]);
-      setJournals(j);
-      setConversations(c);
-      setMemories(m);
-      setMoods(mo);
-      setMedia(med);
-      setReminders(rem);
-      setGoals(g);
-      setRecaps(rec);
-      setEvents(ev);
-    } catch (err) {
-      setError(getUserFriendlyError(err));
+      const [j, c, m, mo, med, rem, g, rec, ev] = results;
+      if (j.status === 'fulfilled') setJournals(j.value);
+      if (c.status === 'fulfilled') setConversations(c.value);
+      if (m.status === 'fulfilled') setMemories(m.value);
+      if (mo.status === 'fulfilled') setMoods(mo.value);
+      if (med.status === 'fulfilled') setMedia(med.value);
+      if (rem.status === 'fulfilled') setReminders(rem.value);
+      if (g.status === 'fulfilled') setGoals(g.value);
+      if (rec.status === 'fulfilled') setRecaps(rec.value);
+      if (ev.status === 'fulfilled') setEvents(ev.value);
+
+      const failures = results
+        .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+        .map((r) => getUserFriendlyError(r.reason));
+      if (failures.length > 0) {
+        setError(failures[0]);
+      }
     } finally {
       setLoading(false);
     }
