@@ -363,6 +363,17 @@ export async function toggleJournalFavorite(uid: string, id: string, isFavorite:
   }
 }
 
+export async function updateJournalMedia(uid: string, id: string, mediaIds: string[]): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'users', uid, 'journals', id), {
+      mediaIds: clampList(mediaIds, LIMITS.mediaIdsMax, 128),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}/journals/${id}`);
+  }
+}
+
 export async function deleteJournal(uid: string, id: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'users', uid, 'journals', id));

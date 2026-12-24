@@ -104,6 +104,7 @@ export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
   // Selected saved entry
   const [selectedVideo, setSelectedVideo] = useState<MediaItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MediaItem | null>(null);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!user) return;
@@ -322,7 +323,11 @@ export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
       if (shouldAnalyze) {
         setWorkflowStep('Analyzing video with Gemini (transcript, themes & journal draft)...');
         try {
-          const analysis = await analyzeVideoFile(capturedBlob, capturedName);
+          const typedBlob =
+            capturedBlob.type && capturedBlob.type.startsWith('video/')
+              ? capturedBlob
+              : new Blob([capturedBlob], { type: normalizedMime });
+          const analysis = await analyzeVideoFile(typedBlob, capturedName);
           await updateMediaItemFields(user.uid, mediaId, {
             transcript: analysis.transcript,
             aiSummary: analysis.summary,
@@ -390,6 +395,56 @@ export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
       onOpenJournal?.(journalId);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not save draft.', 'error');
+    }
+  };
+
+  const handleRetryAnalysis = async (item: MediaItem) => {
+    if (!user || !item.storageUrl) {
+      showToast('Video file URL is unavailable for retry.', 'error');
+      return;
+    }
+    setRetryingId(item.id);
+    try {
+      await updateMediaItemFields(user.uid, item.id, {
+        processingStatus: 'processing',
+        processingError: '',
+      });
+      const resp = await fetch(item.storageUrl);
+      if (!resp.ok) throw new Error(`Could not fetch saved video (HTTP ${resp.status}).`);
+      const rawBlob = await resp.blob();
+      const ext = item.cloudinaryFormat || (item.mimeType?.split('/')[1] || 'mp4');
+      const fileName = `${item.title.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60) || 'video'}.${ext}`;
+      const mime = normalizeMediaMimeType(item.mimeType || rawBlob.type, fileName) || 'video/mp4';
+      const videoBlob = new Blob([rawBlob], { type: mime });
+      const analysis = await analyzeVideoFile(videoBlob, fileName);
+      const updatedFields = {
+        transcript: analysis.transcript,
+        aiSummary: analysis.summary,
+        aiEvents: analysis.events,
+        aiThemes: analysis.emotionalThemes,
+        aiSuggestedMood: analysis.suggestedMood,
+        aiSuggestedTags: analysis.suggestedTags,
+        aiDraft: analysis.journalDraft,
+        processingStatus: 'completed' as const,
+        processingError: '',
+      };
+      await updateMediaItemFields(user.uid, item.id, updatedFields);
+      setSelectedVideo((prev) => (prev?.id === item.id ? { ...prev, ...updatedFields } : prev));
+      await refreshMedia();
+      showToast('Video analysis completed.', 'success');
+    } catch (err) {
+      const msg = getUserFriendlyError(err);
+      await updateMediaItemFields(user.uid, item.id, {
+        processingStatus: 'error',
+        processingError: msg,
+      }).catch(() => {});
+      setSelectedVideo((prev) =>
+        prev?.id === item.id ? { ...prev, processingStatus: 'error', processingError: msg } : prev
+      );
+      await refreshMedia().catch(() => {});
+      showToast(`Analysis retry failed: ${msg}`, 'error');
+    } finally {
+      setRetryingId(null);
     }
   };
 
@@ -685,7 +740,29 @@ export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
                       </p>
                     )}
                     {item.processingStatus === 'error' && (
-                      <p className="text-xs text-[#9F1239] mt-2">Analysis error: {item.processingError}</p>
+                      <div className="mt-2 space-y-1.5">
+                        <p className="text-xs text-[#9F1239] dark:text-[#FCA5A5]">
+                          Analysis error: {item.processingError}
+                        </p>
+                        {item.storageUrl && (
+                          <button
+                            type="button"
+                            disabled={retryingId === item.id}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleRetryAnalysis(item);
+                            }}
+                            className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#2F5D50] dark:text-[#6BA894] hover:underline disabled:opacity-50"
+                          >
+                            {retryingId === item.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <RotateCcw className="w-3 h-3" />
+                            )}
+                            {retryingId === item.id ? 'Analyzing...' : 'Retry AI analysis'}
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 );
@@ -736,6 +813,27 @@ export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
                   ) : (
                     <div className="p-6 rounded-xl bg-[#F5F3EE] dark:bg-[#1F2421] text-xs text-[#6E6A63] dark:text-[#9EA39C]">
                       Video playback URL is unavailable because Cloudinary upload did not complete.
+                    </div>
+                  )}
+
+                  {selectedVideo.processingStatus === 'error' && selectedVideo.storageUrl && (
+                    <div className="p-3.5 rounded-xl border border-[#FECACA] dark:border-[#5B2127] bg-[#FFF5F5] dark:bg-[#2A1517] flex items-center justify-between gap-3">
+                      <p className="text-xs text-[#991B1B] dark:text-[#FCA5A5]">
+                        Analysis error: {selectedVideo.processingError}
+                      </p>
+                      <button
+                        type="button"
+                        disabled={retryingId === selectedVideo.id}
+                        onClick={() => void handleRetryAnalysis(selectedVideo)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2F5D50] text-white text-xs font-medium shrink-0 disabled:opacity-50"
+                      >
+                        {retryingId === selectedVideo.id ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <RotateCcw className="w-3 h-3" />
+                        )}
+                        Retry
+                      </button>
                     </div>
                   )}
 

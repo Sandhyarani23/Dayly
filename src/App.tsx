@@ -32,14 +32,16 @@ function AppShell() {
   const [journalDate, setJournalDate] = useState<string | undefined>();
   const [journalId, setJournalId] = useState<string | undefined>();
   const [companionPrompt, setCompanionPrompt] = useState<string | undefined>();
+  const [memoriesMonth, setMemoriesMonth] = useState<string | undefined>();
 
   const navigate = (
     target: NavSection,
-    payload?: { openJournalDate?: string; openJournalId?: string; prompt?: string }
+    payload?: { openJournalDate?: string; openJournalId?: string; prompt?: string; monthKey?: string }
   ) => {
     if (payload?.openJournalDate) setJournalDate(payload.openJournalDate);
     if (payload?.openJournalId) setJournalId(payload.openJournalId);
     if (payload?.prompt) setCompanionPrompt(payload.prompt);
+    if (payload?.monthKey) setMemoriesMonth(payload.monthKey);
     setSection(target);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -128,9 +130,16 @@ function AppShell() {
               {section === 'video-diary' && (
                 <VideoDiaryPage onOpenJournal={(id) => navigate('journal', { openJournalId: id })} />
               )}
-              {section === 'gallery' && <GalleryPage />}
+              {section === 'gallery' && (
+                <GalleryPage onOpenMemories={(monthKey) => navigate('memories', { monthKey })} />
+              )}
               {section === 'moods' && <MoodsPage />}
-              {section === 'memories' && <MemoriesPage />}
+              {section === 'memories' && (
+                <MemoriesPage
+                  initialMonth={memoriesMonth}
+                  onConsumeInitialMonth={() => setMemoriesMonth(undefined)}
+                />
+              )}
               {section === 'insights' && <InsightsPage />}
               {section === 'reminders' && <RemindersPage />}
               {section === 'search' && <SearchPage onNavigate={navigate} />}

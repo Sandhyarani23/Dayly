@@ -193,8 +193,23 @@ export async function analyzeVideoFile(file: Blob, fileName: string): Promise<{
   suggestedTags: string[];
   journalDraft: string;
 }> {
+  const ext = fileName.split('.').pop()?.toLowerCase() || '';
+  const extMap: Record<string, string> = {
+    mp4: 'video/mp4',
+    m4v: 'video/mp4',
+    webm: 'video/webm',
+    mov: 'video/quicktime',
+    mkv: 'video/x-matroska',
+    ogg: 'video/ogg',
+    ogv: 'video/ogg',
+    '3gp': 'video/3gpp',
+  };
+  const rawMime = (file.type || '').split(';')[0].trim().toLowerCase();
+  const normalizedMime = rawMime.startsWith('video/') ? rawMime : extMap[ext] || 'video/mp4';
+  const safeBlob =
+    file.type !== normalizedMime ? new Blob([file], { type: normalizedMime }) : file;
   const form = new FormData();
-  form.append('video', file, fileName);
+  form.append('video', safeBlob, fileName);
   return apiFetch('/api/ai/analyze-video', {
     method: 'POST',
     body: form,
@@ -247,6 +262,36 @@ export async function generateMonthlyRecap(payload: {
   reflectionPrompt: string;
 }> {
   return apiFetch('/api/ai/monthly-recap', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface MemoryReelSlide {
+  mediaId: string;
+  caption: string;
+  dateLabel: string;
+  motion: 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right';
+  filter: 'natural' | 'warm' | 'soft-film' | 'golden';
+}
+
+export interface MemoryReelPlan {
+  title: string;
+  subtitle: string;
+  theme: 'warm-film' | 'botanical' | 'golden-hour' | 'midnight';
+  musicVibe: 'calm-piano' | 'warm-ambient' | 'lofi-breeze';
+  narrationScript: string;
+  slides: MemoryReelSlide[];
+}
+
+export async function generateMemoryReel(payload: {
+  monthLabel: string;
+  items: Array<{ id: string; title: string; date: string; description?: string; url?: string }>;
+  journals?: Array<{ date: string; title: string; mood?: string; excerpt: string }>;
+  moods?: Array<{ date: string; mood: string; intensity: number }>;
+}): Promise<MemoryReelPlan> {
+  return apiFetch('/api/ai/memory-reel', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

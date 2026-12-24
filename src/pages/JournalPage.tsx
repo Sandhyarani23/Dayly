@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Search,
@@ -10,13 +10,31 @@ import {
   Sparkles,
   Image as ImageIcon,
   X,
+  Upload,
+  Check,
+  Film,
+  Mic,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
 import { useToast } from '../contexts/ToastContext';
-import { deleteJournal, saveJournal, toggleJournalFavorite } from '../lib/firestore';
+import {
+  deleteJournal,
+  getUserFriendlyError,
+  saveJournal,
+  toggleJournalFavorite,
+  updateJournalMedia,
+  upsertMediaItem,
+} from '../lib/firestore';
+import {
+  inferMediaKind,
+  MAX_MEDIA_BYTES,
+  normalizeMediaMimeType,
+  uploadUserMedia,
+} from '../lib/mediaStorage';
 import { suggestMoodFromText } from '../lib/api';
 import { countWords, formatDateLong, formatDateShort, MOOD_MAP, MOODS, todayISO } from '../lib/constants';
+import { safeId } from '../lib/validation';
 import { VoiceInputButton } from '../components/VoiceInputButton';
 import { InteractiveCalendar } from '../components/InteractiveCalendar';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -31,9 +49,10 @@ interface JournalPageProps {
 
 export function JournalPage({ initialDate, initialJournalId, onConsumeInitial }: JournalPageProps) {
   const { user } = useAuth();
-  const { journals, moods, media, refreshJournals } = useData();
+  const { journals, moods, media, refreshJournals, refreshMedia } = useData();
   const { showToast } = useToast();
 
+  const attachFileInputRef = useRef<HTMLInputElement | null>(null);
   const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list');
   const [search, setSearch] = useState('');
   const [filterDate, setFilterDate] = useState('');
@@ -53,6 +72,8 @@ export function JournalPage({ initialDate, initialJournalId, onConsumeInitial }:
   const [mediaIds, setMediaIds] = useState<string[]>([]);
   const [isFavorite, setIsFavorite] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [savingMediaIds, setSavingMediaIds] = useState(false);
   const [suggestingMood, setSuggestingMood] = useState(false);
   const [aiMoodHint, setAiMoodHint] = useState<string | null>(null);
   const [showAttachPicker, setShowAttachPicker] = useState(false);
@@ -188,9 +209,114 @@ export function JournalPage({ initialDate, initialJournalId, onConsumeInitial }:
     }
   };
 
+  const persistMediaIdsIfSaved = async (nextIds: string[]) => {
+    setMediaIds(nextIds);
+    if (!user || !selectedId) return;
+    setSavingMediaIds(true);
+    try {
+      await updateJournalMedia(user.uid, selectedId, nextIds);
+      await refreshJournals();
+    } catch (err) {
+      showToast(getUserFriendlyError(err), 'error');
+    } finally {
+      setSavingMediaIds(false);
+    }
+  };
+
+  const handleToggleAttachMedia = async (itemId: string) => {
+    const exists = mediaIds.includes(itemId);
+    const nextIds = exists
+      ? mediaIds.filter((i) => i !== itemId)
+      : [...mediaIds, itemId].slice(0, 20);
+    await persistMediaIdsIfSaved(nextIds);
+  };
+
+  const handleUploadAndAttach = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (!user || files.length === 0) return;
+    setUploadingMedia(true);
+    const addedIds: string[] = [];
+    try {
+      for (const file of files) {
+        const contentType = normalizeMediaMimeType(file.type, file.name);
+        if (
+          !contentType.startsWith('image/') &&
+          !contentType.startsWith('video/') &&
+          !contentType.startsWith('audio/')
+        ) {
+          showToast(`Skipped unsupported file: ${file.name}`, 'info');
+          continue;
+        }
+        if (file.size <= 0 || file.size > MAX_MEDIA_BYTES) {
+          showToast(`Skipped ${file.name}: must be between 1 byte and 100 MB.`, 'error');
+          continue;
+        }
+        const mediaId = safeId('med');
+        const mediaKind = inferMediaKind(contentType);
+        const up = await uploadUserMedia({
+          uid: user.uid,
+          mediaId,
+          mediaType: mediaKind,
+          file,
+          fileName: file.name,
+          contentType,
+        });
+        const entryDate = date || todayISO();
+        await upsertMediaItem(user.uid, mediaId, {
+          type: mediaKind,
+          title: file.name.replace(/\.[^.]+$/, '').slice(0, 120) || 'Journal memory',
+          description: '',
+          mimeType: up.contentType,
+          sizeBytes: up.sizeBytes,
+          storageUrl: up.storageUrl,
+          storagePath: up.storagePath,
+          storageProvider: up.storageProvider,
+          cloudinaryAssetId: up.cloudinaryAssetId,
+          cloudinaryPublicId: up.cloudinaryPublicId,
+          cloudinaryResourceType: up.cloudinaryResourceType,
+          cloudinaryFormat: up.cloudinaryFormat,
+          durationSeconds:
+            typeof up.durationSeconds === 'number' && Number.isFinite(up.durationSeconds)
+              ? Math.round(up.durationSeconds)
+              : undefined,
+          date: entryDate,
+          monthKey: entryDate.slice(0, 7),
+          year: Number(entryDate.slice(0, 4)),
+          isFavorite: false,
+          journalId: selectedId || undefined,
+          processingStatus: 'none',
+        });
+        addedIds.push(mediaId);
+      }
+
+      if (addedIds.length > 0) {
+        const nextIds = Array.from(new Set([...mediaIds, ...addedIds])).slice(0, 20);
+        await refreshMedia();
+        await persistMediaIdsIfSaved(nextIds);
+        showToast(
+          selectedId
+            ? `Uploaded and attached ${addedIds.length} ${addedIds.length === 1 ? 'file' : 'files'} to this entry.`
+            : `Uploaded ${addedIds.length} ${addedIds.length === 1 ? 'file' : 'files'} (will save with entry).`,
+          'success'
+        );
+      }
+    } catch (err) {
+      showToast(getUserFriendlyError(err), 'error');
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
+  const mediaById = useMemo(() => {
+    const map = new Map<string, (typeof media)[number]>();
+    for (const item of media) map.set(item.id, item);
+    return map;
+  }, [media]);
+
   const attachedMedia = useMemo(
-    () => media.filter((m) => mediaIds.includes(m.id)),
-    [media, mediaIds]
+    () => mediaIds.map((id) => mediaById.get(id)).filter((m): m is (typeof media)[number] => Boolean(m)),
+    [mediaIds, mediaById]
   );
 
   return (
@@ -362,36 +488,79 @@ export function JournalPage({ initialDate, initialJournalId, onConsumeInitial }:
           )}
 
           {showAttachPicker && (
-            <div className="p-4 rounded-xl bg-[#FAF9F6] dark:bg-[#121513] border border-[#E6E2DA] dark:border-[#2A302C] space-y-2">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-medium">Attach from your gallery</p>
-                <button type="button" onClick={() => setShowAttachPicker(false)}>
-                  <X className="w-3.5 h-3.5" />
-                </button>
+            <div className="p-4 rounded-xl bg-[#FAF9F6] dark:bg-[#121513] border border-[#E6E2DA] dark:border-[#2A302C] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-medium">
+                    Attach media {savingMediaIds ? '· Saving...' : selectedId ? '· Auto-saved to this entry' : ''}
+                  </p>
+                  <p className="text-[11px] text-[#6E6A63] dark:text-[#9EA39C]">
+                    Upload directly from your device or select anything from your Gallery.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={attachFileInputRef}
+                    type="file"
+                    multiple
+                    accept="image/*,video/*,audio/*"
+                    onChange={handleUploadAndAttach}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={uploadingMedia}
+                    onClick={() => attachFileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2F5D50] hover:bg-[#254B40] dark:bg-[#6BA894] dark:text-[#0F1110] text-white text-xs font-medium disabled:opacity-60"
+                  >
+                    {uploadingMedia ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                    {uploadingMedia ? 'Uploading...' : 'Import from device'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAttachPicker(false)}
+                    aria-label="Close media picker"
+                    className="p-1.5 rounded-lg hover:bg-[#EFEDE7] dark:hover:bg-[#1F2421]"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
               {media.length === 0 ? (
-                <p className="text-xs text-[#6E6A63]">Upload photos, videos, or audio recordings in Gallery or Video diary first.</p>
+                <p className="text-xs text-[#6E6A63]">No gallery media yet. Click &ldquo;Import from device&rdquo; above to add photos, videos, or audio right now.</p>
               ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {media.slice(0, 12).map((item) => {
+                <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2.5 max-h-72 overflow-y-auto pr-1">
+                  {media.map((item) => {
                     const checked = mediaIds.includes(item.id);
                     return (
                       <button
                         key={item.id}
                         type="button"
-                        onClick={() =>
-                          setMediaIds((prev) =>
-                            checked ? prev.filter((i) => i !== item.id) : [...prev, item.id]
-                          )
-                        }
-                        className={`p-2 rounded-lg border text-left text-xs transition-colors ${
+                        onClick={() => void handleToggleAttachMedia(item.id)}
+                        className={`relative rounded-xl overflow-hidden border-2 text-left text-xs transition-all ${
                           checked
-                            ? 'border-[#2F5D50] bg-[#E6EFEC] dark:bg-[#1C2E28]'
-                            : 'border-[#E6E2DA] dark:border-[#2A302C]'
+                            ? 'border-[#2F5D50] bg-[#E6EFEC]/50 dark:bg-[#1C2E28]/50'
+                            : 'border-[#E6E2DA] dark:border-[#2A302C] hover:border-[#2F5D50]/50'
                         }`}
                       >
-                        <p className="truncate font-medium">{item.title}</p>
-                        <p className="text-[11px] text-[#6E6A63]">{item.type} · {item.date}</p>
+                        <div className="h-20 w-full bg-[#F2F0EB] dark:bg-[#1F2421] flex items-center justify-center overflow-hidden">
+                          {item.type === 'photo' && item.storageUrl ? (
+                            <SafeImage src={item.storageUrl} alt={item.title} className="w-full h-full object-cover" />
+                          ) : item.type === 'video' ? (
+                            <Film className="w-5 h-5 text-[#2F5D50] dark:text-[#6BA894]" />
+                          ) : (
+                            <Mic className="w-5 h-5 text-[#2F5D50] dark:text-[#6BA894]" />
+                          )}
+                        </div>
+                        <div className="p-1.5">
+                          <p className="truncate font-medium text-[11px]">{item.title}</p>
+                          <p className="text-[10px] text-[#6E6A63]">{item.type} · {item.date}</p>
+                        </div>
+                        {checked && (
+                          <span className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-[#2F5D50] text-white flex items-center justify-center shadow">
+                            <Check className="w-3 h-3" />
+                          </span>
+                        )}
                       </button>
                     );
                   })}
@@ -429,9 +598,9 @@ export function JournalPage({ initialDate, initialJournalId, onConsumeInitial }:
                   )}
                   <button
                     type="button"
-                    onClick={() => setMediaIds((prev) => prev.filter((id) => id !== item.id))}
+                    onClick={() => void persistMediaIdsIfSaved(mediaIds.filter((id) => id !== item.id))}
                     aria-label="Remove attachment"
-                    className="absolute top-1.5 right-1.5 p-1 rounded-full bg-black/60 text-white"
+                    className="absolute top-1.5 right-1.5 p-1 rounded-full bg-black/60 text-white hover:bg-black/80"
                   >
                     <X className="w-3 h-3" />
                   </button>
@@ -602,6 +771,31 @@ export function JournalPage({ initialDate, initialJournalId, onConsumeInitial }:
                     <p className="text-sm text-[#6E6A63] dark:text-[#9EA39C] line-clamp-3 leading-relaxed">
                       {entry.content || entry.summary}
                     </p>
+                    {(entry.mediaIds || []).length > 0 && (
+                      <div className="flex items-center gap-1.5 mt-3 overflow-hidden">
+                        {(entry.mediaIds || [])
+                          .map((mid) => mediaById.get(mid))
+                          .filter((m): m is (typeof media)[number] => Boolean(m && m.storageUrl))
+                          .slice(0, 4)
+                          .map((m) =>
+                            m.type === 'photo' ? (
+                              <SafeImage
+                                key={m.id}
+                                src={m.storageUrl!}
+                                alt={m.title}
+                                className="w-12 h-12 rounded-lg object-cover border border-[#E6E2DA] dark:border-[#2A302C]"
+                              />
+                            ) : (
+                              <div
+                                key={m.id}
+                                className="w-12 h-12 rounded-lg bg-[#F2F0EB] dark:bg-[#1F2421] border border-[#E6E2DA] dark:border-[#2A302C] flex items-center justify-center text-[#2F5D50]"
+                              >
+                                {m.type === 'video' ? <Film className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                              </div>
+                            )
+                          )}
+                      </div>
+                    )}
                   </button>
 
                   <div className="flex items-center justify-between pt-3 border-t border-[#E6E2DA] dark:border-[#2A302C] text-xs text-[#6E6A63] dark:text-[#9EA39C]">

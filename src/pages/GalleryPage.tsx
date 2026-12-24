@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Upload, Star, Trash2, X, Loader2, Film, Mic, Image as ImageIcon, AlertCircle } from 'lucide-react';
+import { Upload, Star, Trash2, X, Loader2, Film, Mic, Image as ImageIcon, AlertCircle, Sparkles } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
 import { useToast } from '../contexts/ToastContext';
@@ -25,7 +25,11 @@ import { SafeImage } from '../components/SafeImage';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import type { MediaItem } from '../types';
 
-export function GalleryPage() {
+interface GalleryPageProps {
+  onOpenMemories?: (monthKey: string) => void;
+}
+
+export function GalleryPage({ onOpenMemories }: GalleryPageProps) {
   const { user } = useAuth();
   const { media, refreshMedia } = useData();
   const { showToast } = useToast();
@@ -35,6 +39,7 @@ export function GalleryPage() {
   const [monthFilter, setMonthFilter] = useState('');
   const [uploading, setUploading] = useState(false);
   const [uploadPct, setUploadPct] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
   const [lightbox, setLightbox] = useState<MediaItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MediaItem | null>(null);
   const [storageStatus, setStorageStatus] = useState<MediaStorageStatus | null>(null);
@@ -218,11 +223,8 @@ export function GalleryPage() {
     }
   };
 
-  const handleUploadFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    e.target.value = '';
+  const importFileList = async (files: File[]) => {
     if (!user || files.length === 0) return;
-
     const batch: Array<{ mediaId: string; file: File; contentType: string; mediaKind: MediaKind }> = [];
     for (const file of files) {
       const contentType = normalizeMediaMimeType(file.type, file.name);
@@ -249,6 +251,19 @@ export function GalleryPage() {
     await processBatch(batch);
   };
 
+  const handleUploadFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    await importFileList(files);
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const files = Array.from(e.dataTransfer.files || []);
+    await importFileList(files);
+  };
+
   const handleDelete = async () => {
     if (!user || !deleteTarget) return;
     try {
@@ -270,16 +285,34 @@ export function GalleryPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div
+      className="space-y-6"
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!isDragging) setIsDragging(true);
+      }}
+      onDragLeave={() => setIsDragging(false)}
+      onDrop={handleDrop}
+    >
       <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="font-serif-display text-3xl font-normal">Media gallery</h1>
           <p className="text-sm text-[#6E6A63] dark:text-[#9EA39C] mt-1">
-            {media.length} saved memories · photos, videos &amp; voice recordings
+            {media.length} saved memories · includes all uploads from chat, journals, video diary &amp; imports
           </p>
         </div>
 
-        <div>
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenMemories && media.some((m) => m.type === 'photo') && (
+            <button
+              type="button"
+              onClick={() => onOpenMemories(monthFilter || todayISO().slice(0, 7))}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#E6E2DA] dark:border-[#2A302C] bg-white dark:bg-[#161917] hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421] text-sm font-medium"
+            >
+              <Sparkles className="w-4 h-4 text-[#2F5D50] dark:text-[#6BA894]" />
+              Make memory video
+            </button>
+          )}
           <input
             ref={fileInputRef}
             type="file"
@@ -295,10 +328,16 @@ export function GalleryPage() {
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#2F5D50] hover:bg-[#254B40] dark:bg-[#6BA894] dark:text-[#0F1110] text-white text-sm font-medium disabled:opacity-60"
           >
             {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-            {uploading ? `Uploading ${uploadPct}%` : 'Upload media'}
+            {uploading ? `Importing ${uploadPct}%` : 'Import from device'}
           </button>
         </div>
       </header>
+
+      {isDragging && (
+        <div className="p-8 rounded-2xl border-2 border-dashed border-[#2F5D50] bg-[#E6EFEC]/60 dark:bg-[#1C2E28]/60 text-center text-sm font-medium text-[#2F5D50] dark:text-[#6BA894]">
+          Drop photos, videos, or audio files here to import them into your gallery
+        </div>
+      )}
 
       {storageStatus && (!storageStatus.configured || (storageStatus.warnings && storageStatus.warnings.length > 0)) && (
         <div className="p-4 rounded-xl border border-[#FDE68A] dark:border-[#6B4F1D] bg-[#FFFBEB] dark:bg-[#241C0F] text-xs text-[#92400E] dark:text-[#FCD34D] flex items-start gap-2.5 leading-relaxed">
@@ -379,12 +418,23 @@ export function GalleryPage() {
       )}
 
       {groupedByMonth.length === 0 ? (
-        <div className="rounded-2xl border border-[#E6E2DA] dark:border-[#2A302C] bg-white dark:bg-[#161917] p-12 text-center">
-          <ImageIcon className="w-7 h-7 mx-auto mb-3 text-[#6E6A63]/60" />
-          <p className="font-serif-display text-xl mb-1.5">Your gallery is quiet right now</p>
-          <p className="text-sm text-[#6E6A63] dark:text-[#9EA39C]">
-            Upload photos, videos, or voice recordings to attach them to journal entries and build monthly recaps.
-          </p>
+        <div className="rounded-2xl border border-dashed border-[#E6E2DA] dark:border-[#2A302C] bg-white dark:bg-[#161917] p-12 text-center space-y-4">
+          <ImageIcon className="w-7 h-7 mx-auto text-[#6E6A63]/60" />
+          <div>
+            <p className="font-serif-display text-xl mb-1.5">Your gallery is quiet right now</p>
+            <p className="text-sm text-[#6E6A63] dark:text-[#9EA39C]">
+              Import photos, videos, or audio from your device—or upload them in Companion chat, journals, or Video diary.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={uploading}
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#2F5D50] text-white text-sm font-medium"
+          >
+            <Upload className="w-4 h-4" />
+            Import photos &amp; media
+          </button>
         </div>
       ) : (
         <div className="space-y-8">
@@ -394,11 +444,24 @@ export function GalleryPage() {
               month: 'long',
               year: 'numeric',
             });
+            const hasPhotos = items.some((i) => i.type === 'photo' && i.storageUrl);
             return (
               <section key={month} className="space-y-3">
-                <h2 className="font-serif-display text-xl font-medium">
-                  {heading} <span className="text-xs font-mono text-[#6E6A63]">· {items.length}</span>
-                </h2>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="font-serif-display text-xl font-medium">
+                    {heading} <span className="text-xs font-mono text-[#6E6A63]">· {items.length}</span>
+                  </h2>
+                  {onOpenMemories && hasPhotos && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenMemories(month)}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-[#2F5D50] dark:text-[#6BA894] hover:underline"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      AI memory video
+                    </button>
+                  )}
+                </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
                   {items.map((item) => (
                     <div

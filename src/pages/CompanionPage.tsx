@@ -39,7 +39,9 @@ import {
   saveJournal,
   saveMemory,
   updateConversationMeta,
+  updateMediaItemFields,
   updateMessageContent,
+  upsertMediaItem,
 } from '../lib/firestore';
 import {
   extractMemoriesFromChat,
@@ -96,9 +98,11 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
     memories,
     journals,
     moods,
+    media,
     refreshConversations,
     refreshMemories,
     refreshJournals,
+    refreshMedia,
   } = useData();
   const { showToast } = useToast();
 
@@ -120,6 +124,7 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
     previewUrl?: string;
   } | null>(null);
   const [cloudinaryReady, setCloudinaryReady] = useState(false);
+  const uploadedMediaIdByUrlRef = useRef<Map<string, string>>(new Map());
 
   // Rename / Delete conversation
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -169,6 +174,8 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
     moodIntensity: number;
     tags: string[];
     date: string;
+    mediaIds: string[];
+    attachments: Array<{ id: string; url: string; title: string; type: 'photo' | 'video' }>;
   } | null>(null);
   const [savingJournalDraft, setSavingJournalDraft] = useState(false);
 
@@ -479,7 +486,7 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
         await updateConversationMeta(user.uid, convId, { title: autoTitle });
       }
 
-      // Best-effort Cloudinary upload for image/video persistence (never blocks Gemini chat)
+      // Persist image/video to Cloudinary + Firestore Gallery collection so it can be viewed & saved into Journals
       let persistedUrl: string | undefined;
       if (
         cloudinaryReady &&
@@ -487,17 +494,50 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
         (attachmentSnapshot.kind === 'image' || attachmentSnapshot.kind === 'video')
       ) {
         try {
+          const mediaId = safeId('med');
+          const mediaType = attachmentSnapshot.kind === 'image' ? 'photo' : 'video';
           const uploaded = await uploadUserMedia({
             uid: user.uid,
-            mediaId: safeId('chat'),
-            mediaType: attachmentSnapshot.kind === 'image' ? 'photo' : 'video',
+            mediaId,
+            mediaType,
             file: attachmentSnapshot.file,
             fileName: attachmentSnapshot.file.name,
             contentType: attachmentSnapshot.mimeType,
           });
           persistedUrl = uploaded.storageUrl;
-        } catch {
-          // Chat analysis still proceeds directly via Gemini without blocking
+          const date = todayISO();
+          await upsertMediaItem(user.uid, mediaId, {
+            type: mediaType,
+            title: attachmentSnapshot.file.name.replace(/\.[^.]+$/, '').slice(0, 120) || 'Chat memory',
+            description: 'Shared in AI companion conversation',
+            mimeType: uploaded.contentType,
+            sizeBytes: uploaded.sizeBytes,
+            storageUrl: uploaded.storageUrl,
+            storagePath: uploaded.storagePath,
+            storageProvider: uploaded.storageProvider,
+            cloudinaryAssetId: uploaded.cloudinaryAssetId,
+            cloudinaryPublicId: uploaded.cloudinaryPublicId,
+            cloudinaryResourceType: uploaded.cloudinaryResourceType,
+            cloudinaryFormat: uploaded.cloudinaryFormat,
+            durationSeconds:
+              typeof uploaded.durationSeconds === 'number' && Number.isFinite(uploaded.durationSeconds)
+                ? Math.round(uploaded.durationSeconds)
+                : undefined,
+            date,
+            monthKey: date.slice(0, 7),
+            year: Number(date.slice(0, 4)),
+            isFavorite: false,
+            processingStatus: 'none',
+          });
+          uploadedMediaIdByUrlRef.current.set(uploaded.storageUrl, mediaId);
+          void refreshMedia();
+        } catch (upErr) {
+          showToast(
+            `File sent to companion, but could not save to Gallery: ${
+              upErr instanceof Error ? upErr.message : 'upload failed'
+            }`,
+            'info'
+          );
         }
       }
 
@@ -644,6 +684,7 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
   };
 
   const handleConvertToJournal = async () => {
+    if (!user) return;
     if (messages.length === 0) {
       showToast('Start a conversation first to turn it into a journal entry.', 'info');
       return;
@@ -656,7 +697,70 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
         language: settings.language,
         date: todayISO(),
       });
-      setJournalDraft(draft);
+
+      // Resolve all image/video attachments from this chat into Gallery mediaIds (auto-backfilling older chat uploads if missing)
+      const resolvedAttachments: Array<{ id: string; url: string; title: string; type: 'photo' | 'video' }> = [];
+      const seenUrls = new Set<string>();
+      let backfilledAny = false;
+
+      for (const msg of messages) {
+        if (
+          !msg.attachmentUrl ||
+          (msg.attachmentKind !== 'image' && msg.attachmentKind !== 'video') ||
+          seenUrls.has(msg.attachmentUrl)
+        ) {
+          continue;
+        }
+        seenUrls.add(msg.attachmentUrl);
+        const url = msg.attachmentUrl;
+        const type: 'photo' | 'video' = msg.attachmentKind === 'image' ? 'photo' : 'video';
+        const title = (msg.attachmentName || 'Chat memory').replace(/\.[^.]+$/, '').slice(0, 120);
+
+        let foundId = uploadedMediaIdByUrlRef.current.get(url);
+        if (!foundId) {
+          const existingMedia = media.find((m) => m.storageUrl === url);
+          foundId = existingMedia?.id;
+        }
+        if (!foundId && url.startsWith('https://')) {
+          try {
+            const newId = safeId('med');
+            const dateStr = draft.date || todayISO();
+            await upsertMediaItem(user.uid, newId, {
+              type,
+              title,
+              description: 'Saved from AI companion conversation',
+              mimeType: msg.attachmentMimeType || (type === 'photo' ? 'image/jpeg' : 'video/mp4'),
+              sizeBytes: msg.attachmentSizeBytes || 0,
+              storageUrl: url,
+              storageProvider: url.includes('res.cloudinary.com') ? 'cloudinary' : undefined,
+              cloudinaryResourceType: type === 'photo' ? 'image' : 'video',
+              date: dateStr,
+              monthKey: dateStr.slice(0, 7),
+              year: Number(dateStr.slice(0, 4)),
+              isFavorite: false,
+              processingStatus: 'none',
+            });
+            uploadedMediaIdByUrlRef.current.set(url, newId);
+            foundId = newId;
+            backfilledAny = true;
+          } catch {
+            // Skip silently if unable to register legacy attachment
+          }
+        }
+        if (foundId) {
+          resolvedAttachments.push({ id: foundId, url, title, type });
+        }
+      }
+
+      if (backfilledAny) {
+        void refreshMedia();
+      }
+
+      setJournalDraft({
+        ...draft,
+        mediaIds: resolvedAttachments.map((a) => a.id),
+        attachments: resolvedAttachments,
+      });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not generate journal entry.', 'error');
     } finally {
@@ -676,14 +780,25 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
         mood: journalDraft.mood,
         moodIntensity: journalDraft.moodIntensity,
         tags: journalDraft.tags,
-        mediaIds: [],
+        mediaIds: journalDraft.mediaIds,
         sourceConversationId: activeConvId || '',
         isDraft: false,
         isFavorite: false,
       });
-      await refreshJournals();
+      // Link journalId back onto attached media items (best-effort)
+      for (const mId of journalDraft.mediaIds) {
+        await updateMediaItemFields(user.uid, mId, { journalId: id }).catch(() => {});
+      }
+      await Promise.all([refreshJournals(), refreshMedia()]);
       setJournalDraft(null);
-      showToast('Journal entry saved.', 'success');
+      showToast(
+        journalDraft.mediaIds.length > 0
+          ? `Journal entry saved with ${journalDraft.mediaIds.length} attached ${
+              journalDraft.mediaIds.length === 1 ? 'memory' : 'memories'
+            }.`
+          : 'Journal entry saved.',
+        'success'
+      );
       onOpenJournal?.(id);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not save entry.', 'error');
@@ -1680,6 +1795,57 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
                 />
               </div>
             </div>
+            {journalDraft.attachments.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-[#6E6A63] dark:text-[#9EA39C]">
+                  Attached chat media ({journalDraft.mediaIds.length} of {journalDraft.attachments.length} selected)
+                </p>
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
+                  {journalDraft.attachments.map((att) => {
+                    const selected = journalDraft.mediaIds.includes(att.id);
+                    return (
+                      <button
+                        key={att.id}
+                        type="button"
+                        onClick={() =>
+                          setJournalDraft((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  mediaIds: selected
+                                    ? prev.mediaIds.filter((i) => i !== att.id)
+                                    : [...prev.mediaIds, att.id],
+                                }
+                              : prev
+                          )
+                        }
+                        className={`relative rounded-xl overflow-hidden border-2 transition-all ${
+                          selected
+                            ? 'border-[#2F5D50] opacity-100'
+                            : 'border-[#E6E2DA] dark:border-[#2A302C] opacity-45'
+                        }`}
+                      >
+                        {att.type === 'photo' ? (
+                          <SafeImage src={att.url} alt={att.title} className="w-full h-20 object-cover" />
+                        ) : (
+                          <div className="w-full h-20 bg-[#F2F0EB] dark:bg-[#1F2421] flex flex-col items-center justify-center p-2">
+                            <Film className="w-5 h-5 text-[#2F5D50]" />
+                            <span className="text-[10px] truncate w-full mt-1">{att.title}</span>
+                          </div>
+                        )}
+                        <span
+                          className={`absolute top-1 right-1 w-5 h-5 rounded-full flex items-center justify-center ${
+                            selected ? 'bg-[#2F5D50] text-white' : 'bg-black/40 text-white/70'
+                          }`}
+                        >
+                          <Check className="w-3 h-3" />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"

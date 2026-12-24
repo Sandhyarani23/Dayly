@@ -41,22 +41,44 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 const MAX_VIDEO_BYTES = 45 * 1024 * 1024; // 45 MB limit for inline multimodal analysis
 const MAX_AUDIO_BYTES = 15 * 1024 * 1024; // 15 MB limit for transcription
 
+const VIDEO_EXT_MIME_MAP: Record<string, string> = {
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  mkv: 'video/x-matroska',
+  ogg: 'video/ogg',
+  ogv: 'video/ogg',
+  '3gp': 'video/3gpp',
+};
+
+const ALLOWED_VIDEO_MIMES = [
+  'video/webm',
+  'video/mp4',
+  'video/quicktime',
+  'video/x-matroska',
+  'video/ogg',
+  'video/3gpp',
+];
+
+function resolveVideoMime(rawMime: string | undefined, fileName: string): string {
+  const cleaned = (rawMime || '').split(';')[0].trim().toLowerCase();
+  if (ALLOWED_VIDEO_MIMES.some((m) => cleaned.startsWith(m))) {
+    return cleaned;
+  }
+  const ext = (fileName || '').split('.').pop()?.toLowerCase() || '';
+  return VIDEO_EXT_MIME_MAP[ext] || '';
+}
+
 const uploadVideo = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_VIDEO_BYTES },
   fileFilter: (_req, file, cb) => {
-    const allowed = [
-      'video/webm',
-      'video/mp4',
-      'video/quicktime',
-      'video/x-matroska',
-      'video/ogg',
-      'video/3gpp',
-    ];
-    if (allowed.some((m) => file.mimetype.toLowerCase().startsWith(m))) {
+    const resolved = resolveVideoMime(file.mimetype, file.originalname);
+    if (resolved) {
       cb(null, true);
     } else {
-      cb(new Error(`Unsupported video format (${file.mimetype}). Please use MP4, WebM, MOV, MKV, or OGG.`));
+      cb(new Error(`Unsupported video format (${file.mimetype || 'unknown'}). Please use MP4, WebM, MOV, MKV, or OGG.`));
     }
   },
 });
@@ -871,8 +893,18 @@ app.post(
     }
 
     try {
+      const cleanMime = resolveVideoMime(file.mimetype, file.originalname);
+      if (!cleanMime) {
+        res.status(400).json({ error: `Unsupported video format (${file.mimetype || 'unknown'}). Please use MP4, WebM, MOV, MKV, or OGG.` });
+        return;
+      }
+      // Guard against mislabeled plain-text/HTML error payloads masquerading as video files
+      const head = file.buffer.subarray(0, 128).toString('utf8').trimStart().toLowerCase();
+      if (head.startsWith('<!doctype') || head.startsWith('<html') || head.startsWith('{"error"')) {
+        res.status(400).json({ error: 'The uploaded file appears to be a text error page rather than a valid video. Please re-record or pick the video file again.' });
+        return;
+      }
       const base64Video = file.buffer.toString('base64');
-      const cleanMime = file.mimetype.split(';')[0].trim() || 'video/webm';
 
       const interaction = await withRetry(
         () =>
@@ -1247,6 +1279,179 @@ ${JSON.stringify(parsed.data.mediaTitles || [], null, 2)}`,
 
     const recap = extractJsonFromText(interaction.output_text);
     res.json(recap);
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+
+// AI-curated Monthly Memory Video Reel (edits uploaded images with poetic captions, pacing, filter & narration)
+const memoryReelSchema = z.object({
+  monthLabel: z.string().min(1).max(60),
+  items: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(128),
+        title: z.string().max(180),
+        date: z.string().max(20),
+        description: z.string().max(500).optional(),
+        url: z.string().max(2000).optional(),
+      })
+    )
+    .min(1)
+    .max(24),
+  journals: z
+    .array(
+      z.object({
+        date: z.string().max(20),
+        title: z.string().max(180),
+        mood: z.string().max(40).optional(),
+        excerpt: z.string().max(400),
+      })
+    )
+    .max(25)
+    .optional(),
+  moods: z
+    .array(
+      z.object({
+        date: z.string().max(20),
+        mood: z.string().max(40),
+        intensity: z.number().min(1).max(10),
+      })
+    )
+    .max(40)
+    .optional(),
+});
+
+function isSafeCloudinaryImageUrl(rawUrl: string | undefined): string | null {
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.hostname !== 'res.cloudinary.com') return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+app.post('/api/ai/memory-reel', requireAuth, rateLimit(10), async (req: AuthenticatedRequest, res: Response) => {
+  if (!isGeminiConfigured()) {
+    res.status(503).json(normalizeGeminiError('missing'));
+    return;
+  }
+  const parsed = memoryReelSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Select at least one photo to create a memory video.' });
+    return;
+  }
+
+  try {
+    const { monthLabel, items, journals = [], moods = [] } = parsed.data;
+    const contentParts: Array<Record<string, unknown>> = [];
+
+    // Fetch up to 6 Cloudinary image thumbnails safely (transformed down for speed) so Gemini can see the photos
+    let attachedVisionCount = 0;
+    for (const item of items) {
+      if (attachedVisionCount >= 6) break;
+      const safeUrl = isSafeCloudinaryImageUrl(item.url);
+      if (!safeUrl) continue;
+      // Use lightweight Cloudinary resize transform when path contains /upload/
+      const thumbUrl = safeUrl.includes('/upload/') && !safeUrl.includes('/upload/w_')
+        ? safeUrl.replace('/upload/', '/upload/w_512,c_limit,q_70,f_jpg/')
+        : safeUrl;
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        const imgRes = await fetch(thumbUrl, { signal: controller.signal });
+        clearTimeout(timer);
+        if (!imgRes.ok) continue;
+        const mime = (imgRes.headers.get('content-type') || 'image/jpeg').split(';')[0].trim().toLowerCase();
+        if (!mime.startsWith('image/')) continue;
+        const arrBuf = await imgRes.arrayBuffer();
+        if (arrBuf.byteLength === 0 || arrBuf.byteLength > 2.5 * 1024 * 1024) continue;
+        contentParts.push({
+          type: 'text',
+          text: `Photo id="${item.id}" | title="${item.title}" | date="${item.date}"`,
+        });
+        contentParts.push({
+          type: 'image',
+          mime_type: mime,
+          data: Buffer.from(arrBuf).toString('base64'),
+        });
+        attachedVisionCount += 1;
+      } catch {
+        // Continue cleanly using text metadata if thumbnail fetch fails
+      }
+    }
+
+    contentParts.push({
+      type: 'text',
+      text: `You are a thoughtful film editor crafting a short, nostalgic monthly memory highlight video for "${monthLabel}".
+Using ONLY the uploaded photos, dates, titles, journals, and moods provided (NEVER invent people, places, or events not supported by them), design an emotionally resonant slideshow film reel.
+
+All uploaded photos to include in the reel (preserve every id exactly once):
+${JSON.stringify(items.map((it) => ({ id: it.id, title: it.title, date: it.date, description: it.description || '' })), null, 2)}
+
+Journal entries from this period:
+${JSON.stringify(journals, null, 2)}
+
+Mood logs from this period:
+${JSON.stringify(moods, null, 2)}
+
+Return structured JSON with:
+- title: poetic, grounded short film title (3-6 words)
+- subtitle: warm 1-line subtitle (e.g., "${monthLabel} · Moments kept")
+- theme: one of "warm-film", "botanical", "golden-hour", "midnight"
+- musicVibe: one of "calm-piano", "warm-ambient", "lofi-breeze"
+- narrationScript: gentle 2-4 sentence voiceover script for the whole reel (max 450 chars)
+- slides: array with one entry per photo id in a pleasing storytelling order. Each slide has:
+  - mediaId (must exactly match one of the input ids)
+  - caption (short evocative caption, 4-14 words, no quotes)
+  - dateLabel (readable short date like "Dec 23")
+  - motion: one of "zoom-in", "zoom-out", "pan-left", "pan-right"
+  - filter: one of "natural", "warm", "soft-film", "golden"`,
+    });
+
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: contentParts as never,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              subtitle: { type: 'string' },
+              theme: { type: 'string', enum: ['warm-film', 'botanical', 'golden-hour', 'midnight'] },
+              musicVibe: { type: 'string', enum: ['calm-piano', 'warm-ambient', 'lofi-breeze'] },
+              narrationScript: { type: 'string' },
+              slides: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    mediaId: { type: 'string' },
+                    caption: { type: 'string' },
+                    dateLabel: { type: 'string' },
+                    motion: { type: 'string', enum: ['zoom-in', 'zoom-out', 'pan-left', 'pan-right'] },
+                    filter: { type: 'string', enum: ['natural', 'warm', 'soft-film', 'golden'] },
+                  },
+                  required: ['mediaId', 'caption', 'dateLabel', 'motion', 'filter'],
+                },
+              },
+            },
+            required: ['title', 'subtitle', 'theme', 'musicVibe', 'narrationScript', 'slides'],
+          },
+        },
+      })
+    );
+
+    const reel = extractJsonFromText(interaction.output_text);
+    res.json(reel);
   } catch (err) {
     const info = normalizeGeminiError(err);
     res.status(info.status).json({ error: info.message, code: info.code });

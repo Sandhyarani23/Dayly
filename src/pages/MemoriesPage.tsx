@@ -1,16 +1,22 @@
-import React, { useMemo, useState } from 'react';
-import { Loader2, Plus, Sparkles, Star, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Film, Loader2, Play, Plus, Sparkles, Star, Trash2 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
 import { useToast } from '../contexts/ToastContext';
 import { deleteEvent, deleteRecap, saveEvent, saveRecap } from '../lib/firestore';
-import { generateMonthlyRecap } from '../lib/api';
+import { generateMemoryReel, generateMonthlyRecap, type MemoryReelPlan } from '../lib/api';
 import { ASSETS, formatDateShort, MOOD_MAP, todayISO } from '../lib/constants';
 import { SafeImage } from '../components/SafeImage';
+import { MemoryReelPlayer } from '../components/MemoryReelPlayer';
 import type { RecapItem } from '../types';
 
-export function MemoriesPage() {
-  const { user } = useAuth();
+interface MemoriesPageProps {
+  initialMonth?: string;
+  onConsumeInitialMonth?: () => void;
+}
+
+export function MemoriesPage({ initialMonth, onConsumeInitialMonth }: MemoriesPageProps) {
+  const { user, settings } = useAuth();
   const { journals, moods, media, events, recaps, refreshEvents, refreshRecaps } = useData();
   const { showToast } = useToast();
 
@@ -18,8 +24,21 @@ export function MemoriesPage() {
   const todayMonthDay = today.slice(5); // MM-DD
   const currentYear = today.slice(0, 4);
 
-  const [recapMonth, setRecapMonth] = useState(today.slice(0, 7));
+  const [recapMonth, setRecapMonth] = useState(initialMonth || today.slice(0, 7));
+  const [reelScope, setReelScope] = useState<'month' | 'all'>('month');
+  const [creatingReel, setCreatingReel] = useState(false);
+  const [activeReel, setActiveReel] = useState<{ plan: MemoryReelPlan; monthLabel: string; periodKey: string } | null>(
+    null
+  );
   const [generating, setGenerating] = useState(false);
+
+  useEffect(() => {
+    if (initialMonth) {
+      setRecapMonth(initialMonth);
+      setReelScope('month');
+      onConsumeInitialMonth?.();
+    }
+  }, [initialMonth, onConsumeInitialMonth]);
   const [draftRecap, setDraftRecap] = useState<{
     id?: string;
     periodKey: string;
@@ -45,6 +64,114 @@ export function MemoriesPage() {
 
   const favJournals = useMemo(() => journals.filter((j) => j.isFavorite), [journals]);
   const favMedia = useMemo(() => media.filter((m) => m.isFavorite), [media]);
+  const allPhotos = useMemo(() => media.filter((m) => m.type === 'photo' && m.storageUrl), [media]);
+  const monthPhotos = useMemo(
+    () => allPhotos.filter((m) => m.monthKey === recapMonth),
+    [allPhotos, recapMonth]
+  );
+  const reelPhotos = useMemo(
+    () => (reelScope === 'month' && monthPhotos.length > 0 ? monthPhotos : allPhotos).slice(0, 20),
+    [reelScope, monthPhotos, allPhotos]
+  );
+  const selectedMonthLabel = useMemo(() => {
+    if (reelScope === 'all' || monthPhotos.length === 0) return 'All Memories';
+    const [y, m] = recapMonth.split('-').map(Number);
+    return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  }, [recapMonth, reelScope, monthPhotos.length]);
+
+  const handleCreateAiMemoryVideo = async () => {
+    if (reelPhotos.length === 0) {
+      showToast('Upload or import at least one photo into your Gallery first.', 'info');
+      return;
+    }
+    setCreatingReel(true);
+    try {
+      const mJournals = journals
+        .filter((j) => (reelScope === 'all' ? true : j.date.startsWith(recapMonth)))
+        .slice(0, 15)
+        .map((j) => ({ date: j.date, title: j.title, mood: j.mood, excerpt: j.content.slice(0, 300) }));
+      const mMoods = moods
+        .filter((md) => (reelScope === 'all' ? true : md.date.startsWith(recapMonth)))
+        .slice(0, 25)
+        .map((md) => ({ date: md.date, mood: md.mood, intensity: md.intensity }));
+
+      const plan = await generateMemoryReel({
+        monthLabel: selectedMonthLabel,
+        items: reelPhotos.map((p) => ({
+          id: p.id,
+          title: p.title,
+          date: p.date,
+          description: p.description || '',
+          url: p.storageUrl,
+        })),
+        journals: mJournals,
+        moods: mMoods,
+      });
+      setActiveReel({ plan, monthLabel: selectedMonthLabel, periodKey: recapMonth });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not build memory video.', 'error');
+    } finally {
+      setCreatingReel(false);
+    }
+  };
+
+  const handleSaveReelToRecaps = async (plan: MemoryReelPlan) => {
+    if (!user || !activeReel) return;
+    try {
+      await saveRecap(user.uid, {
+        periodType: 'monthly',
+        periodKey: activeReel.periodKey,
+        title: plan.title,
+        story: plan.narrationScript || plan.subtitle,
+        events: [`theme:${plan.theme}`, `music:${plan.musicVibe}`],
+        highlights: plan.slides.map((s) => `${s.dateLabel}: ${s.caption}`),
+        moodSummary: plan.subtitle,
+        mediaIds: plan.slides.map((s) => s.mediaId),
+      });
+      await refreshRecaps();
+      showToast('AI memory reel saved to your recaps.', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not save memory reel.', 'error');
+    }
+  };
+
+  const replaySavedRecapAsReel = (rec: RecapItem) => {
+    const ids = rec.mediaIds || [];
+    const matchedPhotos = ids
+      .map((id) => media.find((m) => m.id === id && m.type === 'photo' && m.storageUrl))
+      .filter((m): m is (typeof media)[number] => Boolean(m));
+    if (matchedPhotos.length === 0) {
+      showToast('No stored photos are linked to this recap yet.', 'info');
+      return;
+    }
+    const [y, m] = rec.periodKey.split('-').map(Number);
+    const label = new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+    const themeMeta = rec.events?.find((ev) => ev.startsWith('theme:'))?.replace('theme:', '') as MemoryReelPlan['theme'] | undefined;
+    const musicMeta = rec.events?.find((ev) => ev.startsWith('music:'))?.replace('music:', '') as MemoryReelPlan['musicVibe'] | undefined;
+    const motions: MemoryReelPlan['slides'][number]['motion'][] = ['zoom-in', 'pan-right', 'zoom-out', 'pan-left'];
+    setActiveReel({
+      monthLabel: label,
+      periodKey: rec.periodKey,
+      plan: {
+        title: rec.title,
+        subtitle: rec.moodSummary || `${label} · Moments kept`,
+        theme: themeMeta && ['warm-film', 'botanical', 'golden-hour', 'midnight'].includes(themeMeta) ? themeMeta : 'warm-film',
+        musicVibe: musicMeta && ['calm-piano', 'warm-ambient', 'lofi-breeze'].includes(musicMeta) ? musicMeta : 'warm-ambient',
+        narrationScript: rec.story.slice(0, 450),
+        slides: matchedPhotos.map((p, idx) => {
+          const savedHighlight = rec.highlights?.[idx] || '';
+          const caption = savedHighlight.includes(': ') ? savedHighlight.split(': ').slice(1).join(': ') : savedHighlight || p.title;
+          return {
+            mediaId: p.id,
+            caption,
+            dateLabel: formatDateShort(p.date),
+            motion: motions[idx % motions.length],
+            filter: 'warm',
+          };
+        }),
+      },
+    });
+  };
 
   const handleGenerateRecap = async () => {
     const [y, m] = recapMonth.split('-').map(Number);
@@ -166,6 +293,77 @@ export function MemoriesPage() {
         </div>
       </div>
 
+      {/* AI Monthly Memory Video Maker */}
+      <section className="rounded-2xl border border-[#E6E2DA] dark:border-[#2A302C] bg-white dark:bg-[#161917] p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="font-serif-display text-xl font-medium flex items-center gap-2">
+              <Film className="w-4.5 h-4.5 text-[#2F5D50] dark:text-[#6BA894]" />
+              AI memory video
+            </h2>
+            <p className="text-xs text-[#6E6A63] dark:text-[#9EA39C]">
+              Gemini looks at your uploaded photos, adds poetic captions, cinematic motion, color grading, and music—ready to watch or download as a video.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <input
+              type="month"
+              value={recapMonth}
+              onChange={(e) => {
+                setRecapMonth(e.target.value);
+                setReelScope('month');
+              }}
+              className="px-3 py-2 rounded-xl border border-[#E6E2DA] dark:border-[#2A302C] bg-[#FAF9F6] dark:bg-[#121513] text-xs font-mono"
+            />
+            {allPhotos.length > 0 && monthPhotos.length === 0 && (
+              <button
+                type="button"
+                onClick={() => setReelScope('all')}
+                className="px-3 py-2 rounded-xl border border-[#E6E2DA] dark:border-[#2A302C] text-xs hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]"
+              >
+                Use all {allPhotos.length} photos
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={creatingReel || reelPhotos.length === 0}
+              onClick={() => void handleCreateAiMemoryVideo()}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#2F5D50] hover:bg-[#254B40] dark:bg-[#6BA894] dark:text-[#0F1110] text-white text-xs font-medium disabled:opacity-50 whitespace-nowrap"
+            >
+              {creatingReel ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+              {creatingReel ? 'Editing film...' : 'Create memory video'}
+            </button>
+          </div>
+        </div>
+
+        {reelPhotos.length > 0 ? (
+          <div className="space-y-2">
+            <p className="text-[11px] font-mono text-[#6E6A63] dark:text-[#9EA39C]">
+              {reelPhotos.length} {reelPhotos.length === 1 ? 'photo' : 'photos'} selected from {selectedMonthLabel}
+            </p>
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {reelPhotos.slice(0, 10).map((p) => (
+                <div
+                  key={p.id}
+                  className="shrink-0 w-24 h-16 rounded-xl overflow-hidden border border-[#E6E2DA] dark:border-[#2A302C] bg-[#F2F0EB] dark:bg-[#1F2421]"
+                >
+                  <SafeImage src={p.storageUrl!} alt={p.title} className="w-full h-full object-cover" />
+                </div>
+              ))}
+              {reelPhotos.length > 10 && (
+                <div className="shrink-0 w-20 h-16 rounded-xl border border-[#E6E2DA] dark:border-[#2A302C] bg-[#F2F0EB] dark:bg-[#1F2421] flex items-center justify-center text-xs font-mono text-[#6E6A63]">
+                  +{reelPhotos.length - 10}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <p className="text-xs text-[#6E6A63] dark:text-[#9EA39C]">
+            Import photos into your Gallery (or send images in Companion chat) to automatically edit them into a monthly AI memory video.
+          </p>
+        )}
+      </section>
+
       {/* Monthly Recap Builder */}
       <section className="rounded-2xl border border-[#E6E2DA] dark:border-[#2A302C] bg-white dark:bg-[#161917] p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -244,6 +442,16 @@ export function MemoriesPage() {
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-xs text-[#6E6A63]">{rec.periodKey}</span>
                     <div className="flex items-center gap-2">
+                      {(rec.mediaIds || []).length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => replaySavedRecapAsReel(rec)}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-[#2F5D50] dark:text-[#6BA894] hover:underline"
+                        >
+                          <Play className="w-3 h-3 fill-current" />
+                          Play film
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => editSavedRecap(rec)}
@@ -400,6 +608,17 @@ export function MemoriesPage() {
           </section>
         </div>
       </div>
+
+      {activeReel && (
+        <MemoryReelPlayer
+          plan={activeReel.plan}
+          mediaItems={media}
+          monthLabel={activeReel.monthLabel}
+          ttsVoice={settings.ttsVoice}
+          onSaveReel={handleSaveReelToRecaps}
+          onClose={() => setActiveReel(null)}
+        />
+      )}
     </div>
   );
 }
