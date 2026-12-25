@@ -447,22 +447,41 @@ app.use((req, res, next) => {
 });
 var MAX_VIDEO_BYTES = 45 * 1024 * 1024;
 var MAX_AUDIO_BYTES = 15 * 1024 * 1024;
+var VIDEO_EXT_MIME_MAP = {
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  webm: "video/webm",
+  mov: "video/quicktime",
+  mkv: "video/x-matroska",
+  ogg: "video/ogg",
+  ogv: "video/ogg",
+  "3gp": "video/3gpp"
+};
+var ALLOWED_VIDEO_MIMES = [
+  "video/webm",
+  "video/mp4",
+  "video/quicktime",
+  "video/x-matroska",
+  "video/ogg",
+  "video/3gpp"
+];
+function resolveVideoMime(rawMime, fileName) {
+  const cleaned = (rawMime || "").split(";")[0].trim().toLowerCase();
+  if (ALLOWED_VIDEO_MIMES.some((m) => cleaned.startsWith(m))) {
+    return cleaned;
+  }
+  const ext = (fileName || "").split(".").pop()?.toLowerCase() || "";
+  return VIDEO_EXT_MIME_MAP[ext] || "";
+}
 var uploadVideo = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_VIDEO_BYTES },
   fileFilter: (_req, file, cb) => {
-    const allowed = [
-      "video/webm",
-      "video/mp4",
-      "video/quicktime",
-      "video/x-matroska",
-      "video/ogg",
-      "video/3gpp"
-    ];
-    if (allowed.some((m) => file.mimetype.toLowerCase().startsWith(m))) {
+    const resolved = resolveVideoMime(file.mimetype, file.originalname);
+    if (resolved) {
       cb(null, true);
     } else {
-      cb(new Error(`Unsupported video format (${file.mimetype}). Please use MP4, WebM, MOV, MKV, or OGG.`));
+      cb(new Error(`Unsupported video format (${file.mimetype || "unknown"}). Please use MP4, WebM, MOV, MKV, or OGG.`));
     }
   }
 });
@@ -1138,8 +1157,17 @@ app.post(
       return;
     }
     try {
+      const cleanMime = resolveVideoMime(file.mimetype, file.originalname);
+      if (!cleanMime) {
+        res.status(400).json({ error: `Unsupported video format (${file.mimetype || "unknown"}). Please use MP4, WebM, MOV, MKV, or OGG.` });
+        return;
+      }
+      const head = file.buffer.subarray(0, 128).toString("utf8").trimStart().toLowerCase();
+      if (head.startsWith("<!doctype") || head.startsWith("<html") || head.startsWith('{"error"')) {
+        res.status(400).json({ error: "The uploaded file appears to be a text error page rather than a valid video. Please re-record or pick the video file again." });
+        return;
+      }
       const base64Video = file.buffer.toString("base64");
-      const cleanMime = file.mimetype.split(";")[0].trim() || "video/webm";
       const interaction = await withRetry(
         () => ai.interactions.create({
           model: "gemini-helium",
@@ -1455,6 +1483,461 @@ ${JSON.stringify(parsed.data.mediaTitles || [], null, 2)}`,
             properties: {
               title: { type: "string" },
               story: { type: "string", description: "Warm narrative recap (2-4 paragraphs)." },
+              events: { type: "array", items: { type: "string" } },
+              highlights: { type: "array", items: { type: "string" } },
+              achievements: { type: "array", items: { type: "string" } },
+              moodSummary: { type: "string" },
+              reflectionPrompt: { type: "string" }
+            },
+            required: ["title", "story", "events", "highlights", "achievements", "moodSummary", "reflectionPrompt"]
+          }
+        }
+      })
+    );
+    const recap = extractJsonFromText(interaction.output_text);
+    res.json(recap);
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+var memoryReelSchema = z.object({
+  monthLabel: z.string().min(1).max(60),
+  items: z.array(
+    z.object({
+      id: z.string().min(1).max(128),
+      title: z.string().max(180),
+      date: z.string().max(20),
+      description: z.string().max(500).optional(),
+      url: z.string().max(2e3).optional()
+    })
+  ).min(1).max(24),
+  journals: z.array(
+    z.object({
+      date: z.string().max(20),
+      title: z.string().max(180),
+      mood: z.string().max(40).optional(),
+      excerpt: z.string().max(400)
+    })
+  ).max(25).optional(),
+  moods: z.array(
+    z.object({
+      date: z.string().max(20),
+      mood: z.string().max(40),
+      intensity: z.number().min(1).max(10)
+    })
+  ).max(40).optional()
+});
+function isSafeCloudinaryImageUrl(rawUrl) {
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:") return null;
+    if (parsed.hostname !== "res.cloudinary.com") return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+app.post("/api/ai/memory-reel", requireAuth, rateLimit(10), async (req, res) => {
+  if (!isGeminiConfigured()) {
+    res.status(503).json(normalizeGeminiError("missing"));
+    return;
+  }
+  const parsed = memoryReelSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Select at least one photo to create a memory video." });
+    return;
+  }
+  try {
+    const { monthLabel, items, journals = [], moods = [] } = parsed.data;
+    const contentParts = [];
+    let attachedVisionCount = 0;
+    for (const item of items) {
+      if (attachedVisionCount >= 6) break;
+      const safeUrl = isSafeCloudinaryImageUrl(item.url);
+      if (!safeUrl) continue;
+      const thumbUrl = safeUrl.includes("/upload/") && !safeUrl.includes("/upload/w_") ? safeUrl.replace("/upload/", "/upload/w_512,c_limit,q_70,f_jpg/") : safeUrl;
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5e3);
+        const imgRes = await fetch(thumbUrl, { signal: controller.signal });
+        clearTimeout(timer);
+        if (!imgRes.ok) continue;
+        const mime = (imgRes.headers.get("content-type") || "image/jpeg").split(";")[0].trim().toLowerCase();
+        if (!mime.startsWith("image/")) continue;
+        const arrBuf = await imgRes.arrayBuffer();
+        if (arrBuf.byteLength === 0 || arrBuf.byteLength > 2.5 * 1024 * 1024) continue;
+        contentParts.push({
+          type: "text",
+          text: `Photo id="${item.id}" | title="${item.title}" | date="${item.date}"`
+        });
+        contentParts.push({
+          type: "image",
+          mime_type: mime,
+          data: Buffer.from(arrBuf).toString("base64")
+        });
+        attachedVisionCount += 1;
+      } catch {
+      }
+    }
+    contentParts.push({
+      type: "text",
+      text: `You are a thoughtful film editor crafting a short, nostalgic monthly memory highlight video for "${monthLabel}".
+Using ONLY the uploaded photos, dates, titles, journals, and moods provided (NEVER invent people, places, or events not supported by them), design an emotionally resonant slideshow film reel.
+
+All uploaded photos to include in the reel (preserve every id exactly once):
+${JSON.stringify(items.map((it) => ({ id: it.id, title: it.title, date: it.date, description: it.description || "" })), null, 2)}
+
+Journal entries from this period:
+${JSON.stringify(journals, null, 2)}
+
+Mood logs from this period:
+${JSON.stringify(moods, null, 2)}
+
+Return structured JSON with:
+- title: poetic, grounded short film title (3-6 words)
+- subtitle: warm 1-line subtitle (e.g., "${monthLabel} \xB7 Moments kept")
+- theme: one of "warm-film", "botanical", "golden-hour", "midnight"
+- musicVibe: one of "calm-piano", "warm-ambient", "lofi-breeze"
+- narrationScript: gentle 2-4 sentence voiceover script for the whole reel (max 450 chars)
+- slides: array with one entry per photo id in a pleasing storytelling order. Each slide has:
+  - mediaId (must exactly match one of the input ids)
+  - caption (short evocative caption, 4-14 words, no quotes)
+  - dateLabel (readable short date like "Dec 23")
+  - motion: one of "zoom-in", "zoom-out", "pan-left", "pan-right"
+  - filter: one of "natural", "warm", "soft-film", "golden"`
+    });
+    const interaction = await withRetry(
+      () => ai.interactions.create({
+        model: "gemini-helium",
+        input: contentParts,
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              subtitle: { type: "string" },
+              theme: { type: "string", enum: ["warm-film", "botanical", "golden-hour", "midnight"] },
+              musicVibe: { type: "string", enum: ["calm-piano", "warm-ambient", "lofi-breeze"] },
+              narrationScript: { type: "string" },
+              slides: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    mediaId: { type: "string" },
+                    caption: { type: "string" },
+                    dateLabel: { type: "string" },
+                    motion: { type: "string", enum: ["zoom-in", "zoom-out", "pan-left", "pan-right"] },
+                    filter: { type: "string", enum: ["natural", "warm", "soft-film", "golden"] }
+                  },
+                  required: ["mediaId", "caption", "dateLabel", "motion", "filter"]
+                }
+              }
+            },
+            required: ["title", "subtitle", "theme", "musicVibe", "narrationScript", "slides"]
+          }
+        }
+      })
+    );
+    const reel = extractJsonFromText(interaction.output_text);
+    res.json(reel);
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+app.post("/api/ai/generate-title", requireAuth, rateLimit(30), async (req, res) => {
+  if (!isGeminiConfigured()) {
+    res.status(503).json(normalizeGeminiError("missing"));
+    return;
+  }
+  const schema = z.object({
+    messages: z.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().min(1).max(4e3) })).min(1).max(12)
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid conversation data for title generation." });
+    return;
+  }
+  const snippet = parsed.data.messages.slice(0, 6).map((m) => `${m.role === "user" ? "User" : "Companion"}: ${m.content.slice(0, 400)}`).join("\n");
+  try {
+    const interaction = await withRetry(
+      () => ai.interactions.create({
+        model: "gemini-helium",
+        input: `Write a concise, warm, meaningful 3 to 6 word title summarizing the main topic of this journal chat. Return ONLY the title text, no quotes, no trailing period.
+
+${snippet}`,
+        store: false,
+        generation_config: { thinking_level: "minimal" }
+      })
+    );
+    const title = (interaction.output_text || "").replace(/^["'`]+|["'`]+$/g, "").replace(/\.+$/, "").trim().slice(0, 80);
+    res.json({ title: title || "Daily reflection" });
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+app.post(
+  "/api/ai/update-journal-from-chat",
+  requireAuth,
+  rateLimit(15),
+  async (req, res) => {
+    if (!isGeminiConfigured()) {
+      res.status(503).json(normalizeGeminiError("missing"));
+      return;
+    }
+    const schema = z.object({
+      existingJournal: z.object({
+        title: z.string().max(180),
+        content: z.string().max(4e4),
+        summary: z.string().max(800).optional(),
+        mood: z.string().max(30),
+        moodIntensity: z.number().min(1).max(10).optional(),
+        tags: z.array(z.string().max(40)).max(12).optional()
+      }),
+      messages: z.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().min(1).max(16e3) })).min(1).max(80),
+      writingStyle: z.string().max(40).optional(),
+      language: z.string().max(40).optional()
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid journal update payload." });
+      return;
+    }
+    const { existingJournal, messages, writingStyle, language } = parsed.data;
+    const transcript = messages.map((m) => `${m.role === "user" ? "User" : "Companion"}: ${m.content}`).join("\n\n");
+    try {
+      const interaction = await withRetry(
+        () => ai.interactions.create({
+          model: "gemini-helium",
+          input: `Update the EXISTING first-person journal entry below by thoughtfully weaving in new facts, feelings, clarifications, or edits requested in the continued conversation.
+STRICT RULES:
+1. Preserve ALL meaningful existing details and paragraphs unless the user explicitly asked to revise or remove them.
+2. Never invent events, people, or facts not present in the existing entry or the conversation.
+3. Keep the voice consistent with style "${writingStyle || "Conversational"}" in "${language || "English"}".
+4. Provide a concise changeSummary describing what was added or refined.
+
+EXISTING JOURNAL:
+Title: ${existingJournal.title}
+Mood: ${existingJournal.mood} (${existingJournal.moodIntensity || 5}/10)
+Tags: ${(existingJournal.tags || []).join(", ")}
+Content:
+${existingJournal.content}
+
+FULL CONVERSATION:
+${transcript}`,
+          store: false,
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: {
+              type: "object",
+              properties: {
+                title: { type: "string" },
+                content: { type: "string" },
+                summary: { type: "string" },
+                mood: { type: "string", enum: [...MOOD_OPTIONS] },
+                moodIntensity: { type: "integer", minimum: 1, maximum: 10 },
+                tags: { type: "array", items: { type: "string" } },
+                changeSummary: { type: "string", description: "1 short sentence explaining what changed." }
+              },
+              required: ["title", "content", "summary", "mood", "moodIntensity", "tags", "changeSummary"]
+            }
+          }
+        })
+      );
+      const updated = extractJsonFromText(interaction.output_text);
+      res.json({
+        ...updated,
+        tags: (updated.tags || []).slice(0, 10)
+      });
+    } catch (err) {
+      const info = normalizeGeminiError(err);
+      res.status(info.status).json({ error: info.message, code: info.code });
+    }
+  }
+);
+app.post("/api/ai/suggest-memories", requireAuth, rateLimit(12), async (req, res) => {
+  if (!isGeminiConfigured()) {
+    res.status(503).json(normalizeGeminiError("missing"));
+    return;
+  }
+  const schema = z.object({
+    journals: z.array(
+      z.object({
+        id: z.string().max(128),
+        date: z.string().max(20),
+        title: z.string().max(180),
+        mood: z.string().max(30).optional(),
+        excerpt: z.string().max(600)
+      })
+    ).max(30),
+    conversations: z.array(
+      z.object({
+        id: z.string().max(128),
+        date: z.string().max(20).optional(),
+        title: z.string().max(160),
+        preview: z.string().max(300)
+      })
+    ).max(25).optional(),
+    mediaTitles: z.array(z.object({ id: z.string().max(128), date: z.string().max(20), title: z.string().max(180), type: z.string().max(20) })).max(25).optional(),
+    existingMemories: z.array(z.string().max(400)).max(80).optional()
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid memory suggestion payload." });
+    return;
+  }
+  const { journals, conversations = [], mediaTitles = [], existingMemories = [] } = parsed.data;
+  if (journals.length === 0 && conversations.length === 0 && mediaTitles.length === 0) {
+    res.json({ suggestions: [], connections: [] });
+    return;
+  }
+  try {
+    const interaction = await withRetry(
+      () => ai.interactions.create({
+        model: "gemini-helium",
+        input: `You are Solis's thoughtful memory curator. Review the user's real records below and:
+1. Suggest up to 6 genuinely meaningful, durable memories worth keeping (achievements, career milestones, trips, goals, relationships, breakthroughs, celebrations, meaningful days).
+2. Identify up to 3 meaningful connections linking related experiences across DIFFERENT dates.
+
+STRICT RULES:
+- Never fabricate any event, person, or date. Only cite items explicitly below.
+- Do NOT duplicate any already saved memory listed below.
+- Return empty arrays if nothing stands out.
+
+ALREADY SAVED MEMORIES (DO NOT DUPLICATE):
+${existingMemories.map((m) => `- ${m}`).join("\n") || "None"}
+
+JOURNALS:
+${JSON.stringify(journals, null, 2)}
+
+CHATS:
+${JSON.stringify(conversations, null, 2)}
+
+MEDIA:
+${JSON.stringify(mediaTitles, null, 2)}`,
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              suggestions: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    category: {
+                      type: "string",
+                      enum: ["preference", "event", "goal", "topic", "relationship", "fact", "summary"]
+                    },
+                    content: { type: "string" },
+                    date: { type: "string" },
+                    sourceType: { type: "string", enum: ["chat", "journal", "video", "photo", "ai"] },
+                    sourceId: { type: "string" }
+                  },
+                  required: ["category", "content", "date", "sourceType"]
+                }
+              },
+              connections: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    title: { type: "string" },
+                    description: { type: "string" },
+                    dates: { type: "array", items: { type: "string" } }
+                  },
+                  required: ["title", "description", "dates"]
+                }
+              }
+            },
+            required: ["suggestions", "connections"]
+          }
+        }
+      })
+    );
+    const data = extractJsonFromText(interaction.output_text, { suggestions: [], connections: [] });
+    res.json({
+      suggestions: (data.suggestions || []).slice(0, 6),
+      connections: (data.connections || []).slice(0, 3)
+    });
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+app.post("/api/ai/generate-recap", requireAuth, rateLimit(12), async (req, res) => {
+  if (!isGeminiConfigured()) {
+    res.status(503).json(normalizeGeminiError("missing"));
+    return;
+  }
+  const schema = z.object({
+    periodType: z.enum(["daily", "weekly", "monthly", "yearly"]),
+    periodLabel: z.string().min(1).max(80),
+    journals: z.array(
+      z.object({
+        date: z.string(),
+        title: z.string(),
+        mood: z.string().optional(),
+        excerpt: z.string().max(800)
+      })
+    ),
+    moods: z.array(z.object({ date: z.string(), mood: z.string(), intensity: z.number() })),
+    events: z.array(z.object({ date: z.string(), title: z.string(), description: z.string().optional() })).optional(),
+    mediaTitles: z.array(z.string().max(160)).max(40).optional(),
+    chatSummaries: z.array(z.object({ title: z.string().max(160), preview: z.string().max(300) })).max(20).optional()
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid recap payload." });
+    return;
+  }
+  const { periodType, periodLabel, journals, moods, events = [], mediaTitles = [], chatSummaries = [] } = parsed.data;
+  if (journals.length === 0 && moods.length === 0 && events.length === 0 && mediaTitles.length === 0 && chatSummaries.length === 0) {
+    res.status(400).json({
+      error: `No entries, chats, moods, events, or media were found for ${periodLabel} yet.`
+    });
+    return;
+  }
+  try {
+    const interaction = await withRetry(
+      () => ai.interactions.create({
+        model: "gemini-helium",
+        input: `Craft a warm, grounded ${periodType} recap for ${periodLabel}.
+STRICT RULE: NEVER fabricate memories, people, trips, or events. Only weave together what is explicitly present below.
+
+Journals:
+${JSON.stringify(journals, null, 2)}
+
+Chats:
+${JSON.stringify(chatSummaries, null, 2)}
+
+Moods:
+${JSON.stringify(moods, null, 2)}
+
+Important events:
+${JSON.stringify(events, null, 2)}
+
+Photo/Video diary titles:
+${JSON.stringify(mediaTitles, null, 2)}`,
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              story: { type: "string", description: "Warm narrative recap tailored to the period length." },
               events: { type: "array", items: { type: "string" } },
               highlights: { type: "array", items: { type: "string" } },
               achievements: { type: "array", items: { type: "string" } },

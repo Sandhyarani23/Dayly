@@ -13,6 +13,11 @@ import {
   Sparkles,
   Camera,
   AlertCircle,
+  Bookmark,
+  Images,
+  Pencil,
+  Save,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
@@ -50,9 +55,10 @@ import type { MediaItem, MoodType } from '../types';
 
 interface VideoDiaryPageProps {
   onOpenJournal?: (journalId: string) => void;
+  onOpenMemories?: (monthKey?: string) => void;
 }
 
-export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
+export function VideoDiaryPage({ onOpenJournal, onOpenMemories }: VideoDiaryPageProps) {
   const { user } = useAuth();
   const { media, refreshMedia, refreshJournals } = useData();
   const { showToast } = useToast();
@@ -105,6 +111,68 @@ export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
   const [selectedVideo, setSelectedVideo] = useState<MediaItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MediaItem | null>(null);
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [editingMeta, setEditingMeta] = useState(false);
+  const [editTitle, setEditTitle] = useState('');
+  const [editDesc, setEditDesc] = useState('');
+  const [editDate, setEditDate] = useState(todayISO());
+  const [savingMeta, setSavingMeta] = useState(false);
+
+  const startEditingVideo = (item: MediaItem) => {
+    setEditTitle(item.title);
+    setEditDesc(item.description || '');
+    setEditDate(item.date);
+    setEditingMeta(true);
+  };
+
+  const handleSaveMeta = async () => {
+    if (!user || !selectedVideo) return;
+    setSavingMeta(true);
+    try {
+      const nextDate = editDate || selectedVideo.date;
+      const updates = {
+        title: editTitle.trim() || selectedVideo.title,
+        description: editDesc.trim(),
+        date: nextDate,
+        monthKey: nextDate.slice(0, 7),
+        year: Number(nextDate.slice(0, 4)),
+      };
+      await updateMediaItemFields(user.uid, selectedVideo.id, updates);
+      setSelectedVideo({ ...selectedVideo, ...updates });
+      await refreshMedia();
+      setEditingMeta(false);
+      showToast('Video details updated.', 'success');
+    } catch (err) {
+      showToast(getUserFriendlyError(err), 'error');
+    } finally {
+      setSavingMeta(false);
+    }
+  };
+
+  const handleToggleGallery = async (item: MediaItem) => {
+    if (!user) return;
+    const nextInGallery = !(item.inGallery !== false);
+    try {
+      await updateMediaItemFields(user.uid, item.id, { inGallery: nextInGallery });
+      setSelectedVideo((prev) => (prev?.id === item.id ? { ...prev, inGallery: nextInGallery } : prev));
+      await refreshMedia();
+      showToast(nextInGallery ? 'Shown in Gallery.' : 'Hidden from Gallery (video remains saved).', 'success');
+    } catch (err) {
+      showToast(getUserFriendlyError(err), 'error');
+    }
+  };
+
+  const handleToggleMemory = async (item: MediaItem) => {
+    if (!user) return;
+    const nextMem = !item.isMemory;
+    try {
+      await updateMediaItemFields(user.uid, item.id, { isMemory: nextMem });
+      setSelectedVideo((prev) => (prev?.id === item.id ? { ...prev, isMemory: nextMem } : prev));
+      await refreshMedia();
+      showToast(nextMem ? 'Saved to Memories.' : 'Removed from Memories.', 'success');
+    } catch (err) {
+      showToast(getUserFriendlyError(err), 'error');
+    }
+  };
 
   useEffect(() => {
     if (!user) return;
@@ -707,7 +775,10 @@ export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
                 return (
                   <div
                     key={item.id}
-                    onClick={() => setSelectedVideo(item)}
+                    onClick={() => {
+                      setSelectedVideo(item);
+                      setEditingMeta(false);
+                    }}
                     className={`cursor-pointer p-4 rounded-2xl border transition-colors ${
                       active
                         ? 'border-[#2F5D50] bg-[#E6EFEC]/50 dark:bg-[#1C2E28]/50'
@@ -804,6 +875,53 @@ export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
                     </button>
                   </div>
 
+                  {editingMeta ? (
+                    <div className="p-4 rounded-xl bg-[#FAF9F6] dark:bg-[#121513] border border-[#E6E2DA] dark:border-[#2A302C] space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <input
+                          value={editTitle}
+                          onChange={(e) => setEditTitle(e.target.value)}
+                          placeholder="Video title"
+                          className="sm:col-span-2 px-3 py-2 rounded-lg border border-[#E6E2DA] dark:border-[#2A302C] bg-white dark:bg-[#161917] text-sm"
+                        />
+                        <input
+                          type="date"
+                          value={editDate}
+                          onChange={(e) => setEditDate(e.target.value)}
+                          className="px-3 py-2 rounded-lg border border-[#E6E2DA] dark:border-[#2A302C] bg-white dark:bg-[#161917] text-xs font-mono"
+                        />
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={editDesc}
+                        onChange={(e) => setEditDesc(e.target.value)}
+                        placeholder="Add a personal note or caption..."
+                        className="w-full px-3 py-2 rounded-lg border border-[#E6E2DA] dark:border-[#2A302C] bg-white dark:bg-[#161917] text-sm"
+                      />
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingMeta(false)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs text-[#6E6A63]"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingMeta}
+                          onClick={() => void handleSaveMeta()}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#2F5D50] text-white text-xs font-medium disabled:opacity-60"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          {savingMeta ? 'Saving...' : 'Save changes'}
+                        </button>
+                      </div>
+                    </div>
+                  ) : selectedVideo.description ? (
+                    <p className="text-sm text-[#6E6A63] dark:text-[#9EA39C]">{selectedVideo.description}</p>
+                  ) : null}
+
                   {selectedVideo.storageUrl ? (
                     <video
                       src={selectedVideo.storageUrl}
@@ -815,6 +933,71 @@ export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
                       Video playback URL is unavailable because Cloudinary upload did not complete.
                     </div>
                   )}
+
+                  {/* Connected workflow actions */}
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleGallery(selectedVideo)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                        selectedVideo.inGallery !== false
+                          ? 'border-[#2F5D50]/40 bg-[#E6EFEC]/60 dark:bg-[#1C2E28]/60 text-[#2F5D50] dark:text-[#6BA894]'
+                          : 'border-[#E6E2DA] dark:border-[#2A302C] hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]'
+                      }`}
+                    >
+                      <Images className="w-3.5 h-3.5" />
+                      {selectedVideo.inGallery !== false ? 'In Gallery' : 'Save to Gallery'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleMemory(selectedVideo)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                        selectedVideo.isMemory
+                          ? 'border-[#2F5D50]/40 bg-[#E6EFEC]/60 dark:bg-[#1C2E28]/60 text-[#2F5D50] dark:text-[#6BA894]'
+                          : 'border-[#E6E2DA] dark:border-[#2A302C] hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]'
+                      }`}
+                    >
+                      <Bookmark className={`w-3.5 h-3.5 ${selectedVideo.isMemory ? 'fill-current' : ''}`} />
+                      {selectedVideo.isMemory ? 'In Memories' : 'Save to Memories'}
+                    </button>
+                    {onOpenMemories && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenMemories(selectedVideo.monthKey)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E6E2DA] dark:border-[#2A302C] text-xs font-medium hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        Generate Recap
+                      </button>
+                    )}
+                    {selectedVideo.journalId && onOpenJournal ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenJournal(selectedVideo.journalId!)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#2F5D50]/40 text-[#2F5D50] dark:text-[#6BA894] text-xs font-medium hover:bg-[#E6EFEC]/50 dark:hover:bg-[#1C2E28]/50"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" />
+                        Open Linked Journal
+                      </button>
+                    ) : selectedVideo.aiDraft ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveDraftToJournal(selectedVideo)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E6E2DA] dark:border-[#2A302C] text-xs font-medium hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" />
+                        Generate Journal from Video
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => startEditingVideo(selectedVideo)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E6E2DA] dark:border-[#2A302C] text-xs font-medium hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      Continue Editing
+                    </button>
+                  </div>
 
                   {selectedVideo.processingStatus === 'error' && selectedVideo.storageUrl && (
                     <div className="p-3.5 rounded-xl border border-[#FECACA] dark:border-[#5B2127] bg-[#FFF5F5] dark:bg-[#2A1517] flex items-center justify-between gap-3">
@@ -893,9 +1076,9 @@ export function VideoDiaryPage({ onOpenJournal }: VideoDiaryPageProps) {
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        title="Delete video diary?"
-        description="This removes the recording and its AI transcript/summary."
-        confirmLabel="Delete"
+        title="Delete video diary permanently?"
+        description="This permanently deletes the single video file from Cloudinary along with its AI transcript and summary. References to this video in your Gallery, Memories, and linked Journal entries will stop showing playback."
+        confirmLabel="Delete permanently"
         destructive
         onConfirm={handleDelete}
         onCancel={() => setDeleteTarget(null)}

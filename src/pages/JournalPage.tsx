@@ -14,6 +14,10 @@ import {
   Check,
   Film,
   Mic,
+  Bookmark,
+  History,
+  MessageCircle,
+  RotateCcw,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
@@ -21,8 +25,11 @@ import { useToast } from '../contexts/ToastContext';
 import {
   deleteJournal,
   getUserFriendlyError,
+  listJournalRevisions,
   saveJournal,
+  saveJournalRevision,
   toggleJournalFavorite,
+  updateJournalFlags,
   updateJournalMedia,
   upsertMediaItem,
 } from '../lib/firestore';
@@ -39,17 +46,23 @@ import { VoiceInputButton } from '../components/VoiceInputButton';
 import { InteractiveCalendar } from '../components/InteractiveCalendar';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { SafeImage } from '../components/SafeImage';
-import type { JournalEntry, MoodType } from '../types';
+import type { JournalEntry, JournalRevision, MoodType } from '../types';
 
 interface JournalPageProps {
   initialDate?: string;
   initialJournalId?: string;
   onConsumeInitial?: () => void;
+  onOpenConversation?: (conversationId: string) => void;
 }
 
-export function JournalPage({ initialDate, initialJournalId, onConsumeInitial }: JournalPageProps) {
+export function JournalPage({
+  initialDate,
+  initialJournalId,
+  onConsumeInitial,
+  onOpenConversation,
+}: JournalPageProps) {
   const { user } = useAuth();
-  const { journals, moods, media, refreshJournals, refreshMedia } = useData();
+  const { journals, conversations, moods, media, refreshJournals, refreshMedia } = useData();
   const { showToast } = useToast();
 
   const attachFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -71,12 +84,21 @@ export function JournalPage({ initialDate, initialJournalId, onConsumeInitial }:
   const [tagsInput, setTagsInput] = useState('');
   const [mediaIds, setMediaIds] = useState<string[]>([]);
   const [isFavorite, setIsFavorite] = useState(false);
+  const [isMemory, setIsMemory] = useState(false);
+  const [sourceConversationId, setSourceConversationId] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [savingMediaIds, setSavingMediaIds] = useState(false);
   const [suggestingMood, setSuggestingMood] = useState(false);
   const [aiMoodHint, setAiMoodHint] = useState<string | null>(null);
   const [showAttachPicker, setShowAttachPicker] = useState(false);
+
+  // Version history modal state
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [loadingRevisions, setLoadingRevisions] = useState(false);
+  const [revisions, setRevisions] = useState<JournalRevision[]>([]);
+  const [selectedRevId, setSelectedRevId] = useState<string | null>(null);
+  const [restoringRev, setRestoringRev] = useState(false);
 
   const openNew = (defaultDate = todayISO()) => {
     setSelectedId(null);
@@ -88,6 +110,8 @@ export function JournalPage({ initialDate, initialJournalId, onConsumeInitial }:
     setTagsInput('');
     setMediaIds([]);
     setIsFavorite(false);
+    setIsMemory(false);
+    setSourceConversationId('');
     setAiMoodHint(null);
     setEditing(true);
   };
@@ -102,8 +126,128 @@ export function JournalPage({ initialDate, initialJournalId, onConsumeInitial }:
     setTagsInput((entry.tags || []).join(', '));
     setMediaIds(entry.mediaIds || []);
     setIsFavorite(entry.isFavorite);
+    setIsMemory(Boolean(entry.isMemory));
+    setSourceConversationId(entry.sourceConversationId || '');
     setAiMoodHint(null);
     setEditing(true);
+  };
+
+  const linkedConversation = useMemo(() => {
+    if (sourceConversationId) {
+      return conversations.find((c) => c.id === sourceConversationId) || null;
+    }
+    if (selectedId) {
+      return conversations.find((c) => c.journalId === selectedId) || null;
+    }
+    return null;
+  }, [conversations, sourceConversationId, selectedId]);
+
+  const effectiveConversationId = sourceConversationId || linkedConversation?.id || '';
+
+  const formatRevisionTime = (val: unknown): string => {
+    if (!val) return 'Just now';
+    let ms = 0;
+    if (typeof val === 'object' && val !== null) {
+      if ('toMillis' in val && typeof (val as { toMillis?: unknown }).toMillis === 'function') {
+        ms = (val as { toMillis: () => number }).toMillis();
+      } else if ('seconds' in val && typeof (val as { seconds?: unknown }).seconds === 'number') {
+        ms = (val as { seconds: number }).seconds * 1000;
+      }
+    } else if (typeof val === 'number') {
+      ms = val;
+    } else if (typeof val === 'string') {
+      ms = Date.parse(val);
+    }
+    if (!ms || Number.isNaN(ms)) return 'Saved version';
+    return new Date(ms).toLocaleString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  };
+
+  const openVersionHistory = async () => {
+    if (!user || !selectedId) return;
+    setHistoryOpen(true);
+    setLoadingRevisions(true);
+    try {
+      const list = await listJournalRevisions(user.uid, selectedId);
+      setRevisions(list);
+      setSelectedRevId(list[0]?.id || null);
+    } catch (err) {
+      showToast(getUserFriendlyError(err), 'error');
+    } finally {
+      setLoadingRevisions(false);
+    }
+  };
+
+  const handleRestoreRevision = async (rev: JournalRevision) => {
+    if (!user || !selectedId) return;
+    setRestoringRev(true);
+    try {
+      // Save current state first so restoring is always reversible
+      await saveJournalRevision(user.uid, selectedId, {
+        title: title.trim() || `Reflection · ${formatDateShort(date)}`,
+        content,
+        summary: content.trim().slice(0, 180),
+        mood,
+        moodIntensity,
+        note: 'Snapshot saved before restoring earlier version',
+      });
+      const tags = tagsInput
+        .split(',')
+        .map((t) => t.trim().toLowerCase())
+        .filter(Boolean)
+        .slice(0, 12);
+      await saveJournal(
+        user.uid,
+        {
+          title: rev.title,
+          content: rev.content,
+          summary: rev.summary || rev.content.trim().slice(0, 180),
+          date,
+          mood: rev.mood || mood,
+          moodIntensity: rev.moodIntensity || moodIntensity,
+          tags,
+          mediaIds,
+          sourceConversationId: effectiveConversationId || undefined,
+          isDraft: false,
+          isFavorite,
+          isMemory,
+        },
+        selectedId
+      );
+      setTitle(rev.title);
+      setContent(rev.content);
+      setMood(rev.mood || mood);
+      setMoodIntensity(rev.moodIntensity || moodIntensity);
+      await refreshJournals();
+      const updatedList = await listJournalRevisions(user.uid, selectedId);
+      setRevisions(updatedList);
+      setSelectedRevId(updatedList[0]?.id || null);
+      setHistoryOpen(false);
+      showToast('Previous version restored (your previous draft was kept in history).', 'success');
+    } catch (err) {
+      showToast(getUserFriendlyError(err), 'error');
+    } finally {
+      setRestoringRev(false);
+    }
+  };
+
+  const handleToggleMemory = async () => {
+    const next = !isMemory;
+    setIsMemory(next);
+    if (!user || !selectedId) return;
+    try {
+      await updateJournalFlags(user.uid, selectedId, { isMemory: next });
+      await refreshJournals();
+      showToast(next ? 'Saved to Memories.' : 'Removed from Memories.', 'success');
+    } catch (err) {
+      setIsMemory(!next);
+      showToast(getUserFriendlyError(err), 'error');
+    }
   };
 
   useEffect(() => {
@@ -159,8 +303,10 @@ export function JournalPage({ initialDate, initialJournalId, onConsumeInitial }:
           moodIntensity,
           tags,
           mediaIds,
+          sourceConversationId: effectiveConversationId || undefined,
           isDraft,
           isFavorite,
+          isMemory,
         },
         selectedId || undefined
       );
@@ -372,11 +518,12 @@ export function JournalPage({ initialDate, initialJournalId, onConsumeInitial }:
             >
               ← Back to entries
             </button>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
                 onClick={() => setIsFavorite((f) => !f)}
                 aria-label="Toggle favorite"
+                title="Favorite"
                 className="p-2 rounded-lg hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]"
               >
                 <Star
@@ -385,6 +532,30 @@ export function JournalPage({ initialDate, initialJournalId, onConsumeInitial }:
                   }`}
                 />
               </button>
+              <button
+                type="button"
+                onClick={() => void handleToggleMemory()}
+                aria-label="Toggle Save to Memories"
+                title={isMemory ? 'Saved to Memories' : 'Save to Memories'}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                  isMemory
+                    ? 'border-[#2F5D50] bg-[#E6EFEC] dark:bg-[#1C2E28] text-[#2F5D50] dark:text-[#6BA894]'
+                    : 'border-[#E6E2DA] dark:border-[#2A302C] text-[#6E6A63] hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]'
+                }`}
+              >
+                <Bookmark className={`w-3.5 h-3.5 ${isMemory ? 'fill-current' : ''}`} />
+                <span className="hidden sm:inline">{isMemory ? 'In Memories' : 'Save to Memories'}</span>
+              </button>
+              {selectedId && (
+                <button
+                  type="button"
+                  onClick={() => void openVersionHistory()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E6E2DA] dark:border-[#2A302C] text-xs font-medium text-[#6E6A63] dark:text-[#9EA39C] hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Version history</span>
+                </button>
+              )}
               {selectedId && (
                 <button
                   type="button"
@@ -417,6 +588,34 @@ export function JournalPage({ initialDate, initialJournalId, onConsumeInitial }:
               </button>
             </div>
           </div>
+
+          {effectiveConversationId && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#E6EFEC]/60 dark:bg-[#1C2E28]/60 border border-[#2F5D50]/20">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <MessageCircle className="w-4 h-4 text-[#2F5D50] dark:text-[#6BA894] shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="text-xs font-medium truncate">
+                    Connected chat: {linkedConversation?.title || 'Original companion conversation'}
+                  </p>
+                  <p className="text-[11px] text-[#6E6A63] dark:text-[#9EA39C]">
+                    {linkedConversation
+                      ? `${linkedConversation.dateKey || formatDateShort(date)} · ${linkedConversation.messageCount || 0} messages`
+                      : 'Linked conversation ID preserved with this entry'}
+                  </p>
+                </div>
+              </div>
+              {onOpenConversation && (
+                <button
+                  type="button"
+                  onClick={() => onOpenConversation(effectiveConversationId)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#2F5D50] hover:bg-[#254B40] dark:bg-[#6BA894] dark:text-[#0F1110] text-white text-xs font-medium shrink-0"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  Continue Conversation
+                </button>
+              )}
+            </div>
+          )}
 
           <input
             type="text"
@@ -803,6 +1002,40 @@ export function JournalPage({ initialDate, initialJournalId, onConsumeInitial }:
                       {(entry.tags || []).length > 0 ? entry.tags!.join(' · ') : `${entry.wordCount || countWords(entry.content)} words`}
                     </span>
                     <div className="flex items-center gap-1 shrink-0">
+                      {(entry.sourceConversationId || conversations.some((c) => c.journalId === entry.id)) && onOpenConversation && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const cid = entry.sourceConversationId || conversations.find((c) => c.journalId === entry.id)?.id;
+                            if (cid) onOpenConversation(cid);
+                          }}
+                          aria-label="Open original chat"
+                          title="Open original chat"
+                          className="p-1.5 rounded hover:bg-[#E6EFEC] dark:hover:bg-[#1C2E28] text-[#2F5D50] dark:text-[#6BA894]"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          if (!user) return;
+                          await updateJournalFlags(user.uid, entry.id, { isMemory: !entry.isMemory });
+                          await refreshJournals();
+                          showToast(!entry.isMemory ? 'Saved to Memories.' : 'Removed from Memories.', 'success');
+                        }}
+                        aria-label="Save to Memories"
+                        title={entry.isMemory ? 'In Memories' : 'Save to Memories'}
+                        className="p-1.5 rounded hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]"
+                      >
+                        <Bookmark
+                          className={`w-3.5 h-3.5 ${
+                            entry.isMemory ? 'fill-[#2F5D50] text-[#2F5D50] dark:fill-[#6BA894] dark:text-[#6BA894]' : ''
+                          }`}
+                        />
+                      </button>
                       <button
                         type="button"
                         onClick={async () => {
@@ -839,12 +1072,131 @@ export function JournalPage({ initialDate, initialJournalId, onConsumeInitial }:
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         title="Delete journal entry?"
-        description="This action permanently deletes this journal entry from your account."
+        description="This action permanently deletes this journal entry and its version history from your account."
         confirmLabel="Delete"
         destructive
         onConfirm={handleDelete}
         onCancel={() => setDeleteTarget(null)}
       />
+
+      {historyOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+          onClick={() => setHistoryOpen(false)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="w-full max-w-4xl max-h-[85vh] flex flex-col rounded-2xl border border-[#E6E2DA] dark:border-[#2A302C] bg-white dark:bg-[#161917] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-[#E6E2DA] dark:border-[#2A302C]">
+              <div>
+                <h2 className="font-serif-display text-xl font-medium">Version history</h2>
+                <p className="text-xs text-[#6E6A63] dark:text-[#9EA39C]">
+                  Compare earlier snapshots against your current entry and restore any version safely.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(false)}
+                className="p-2 rounded-lg hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto grid grid-cols-1 md:grid-cols-12 min-h-[300px]">
+              <div className="md:col-span-4 border-b md:border-b-0 md:border-r border-[#E6E2DA] dark:border-[#2A302C] p-3 space-y-1.5">
+                {loadingRevisions ? (
+                  <div className="flex items-center gap-2 text-xs text-[#6E6A63] p-4">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Loading history...
+                  </div>
+                ) : revisions.length === 0 ? (
+                  <p className="text-xs text-[#6E6A63] p-4 leading-relaxed">
+                    No previous versions saved yet. When you update this journal from its linked chat, snapshots are saved here automatically.
+                  </p>
+                ) : (
+                  revisions.map((rev) => {
+                    const active = rev.id === selectedRevId;
+                    return (
+                      <button
+                        key={rev.id}
+                        type="button"
+                        onClick={() => setSelectedRevId(rev.id)}
+                        className={`w-full text-left p-3 rounded-xl border transition-colors ${
+                          active
+                            ? 'border-[#2F5D50] bg-[#E6EFEC]/60 dark:bg-[#1C2E28]/60'
+                            : 'border-transparent hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]'
+                        }`}
+                      >
+                        <p className="text-xs font-medium truncate">{rev.title}</p>
+                        <p className="text-[11px] font-mono text-[#6E6A63] mt-0.5">
+                          {formatRevisionTime(rev.createdAt)}
+                        </p>
+                        {rev.note && (
+                          <p className="text-[11px] text-[#6E6A63] dark:text-[#9EA39C] mt-1 line-clamp-2">
+                            {rev.note}
+                          </p>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="md:col-span-8 p-5 space-y-4">
+                {(() => {
+                  const chosen = revisions.find((r) => r.id === selectedRevId);
+                  if (!chosen) {
+                    return (
+                      <div className="h-full flex items-center justify-center text-xs text-[#6E6A63]">
+                        Select a saved version to compare it with your current entry.
+                      </div>
+                    );
+                  }
+                  return (
+                    <>
+                      <div className="flex items-center justify-between gap-3 flex-wrap">
+                        <span className="text-xs font-mono text-[#6E6A63]">
+                          Snapshot: {formatRevisionTime(chosen.createdAt)}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={restoringRev}
+                          onClick={() => void handleRestoreRevision(chosen)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#2F5D50] hover:bg-[#254B40] dark:bg-[#6BA894] dark:text-[#0F1110] text-white text-xs font-medium disabled:opacity-60"
+                        >
+                          {restoringRev ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
+                          Restore this version
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                        <div className="p-3.5 rounded-xl bg-[#FAF9F6] dark:bg-[#121513] border border-[#E6E2DA] dark:border-[#2A302C] space-y-2">
+                          <p className="text-[11px] font-medium text-[#6E6A63]">Selected earlier version</p>
+                          <p className="font-serif-display text-base font-medium">{chosen.title}</p>
+                          <p className="text-xs leading-relaxed whitespace-pre-wrap max-h-64 overflow-y-auto">
+                            {chosen.content}
+                          </p>
+                        </div>
+                        <div className="p-3.5 rounded-xl bg-[#E6EFEC]/35 dark:bg-[#1C2E28]/35 border border-[#2F5D50]/25 space-y-2">
+                          <p className="text-[11px] font-medium text-[#2F5D50] dark:text-[#6BA894]">Current version</p>
+                          <p className="font-serif-display text-base font-medium">{title || 'Untitled'}</p>
+                          <p className="text-xs leading-relaxed whitespace-pre-wrap max-h-64 overflow-y-auto">
+                            {content}
+                          </p>
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

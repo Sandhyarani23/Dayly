@@ -25,18 +25,24 @@ import {
   SlidersHorizontal,
   History,
   Save,
+  Palette,
+  Bookmark,
+  RefreshCw,
+  Sparkles,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
 import { useToast } from '../contexts/ToastContext';
 import {
   addMessage,
+  applyThemeToAllConversations,
   createConversation,
   deleteConversation,
   deleteMemory,
   deleteMessage,
   listMessages,
   saveJournal,
+  saveJournalRevision,
   saveMemory,
   updateConversationMeta,
   updateMediaItemFields,
@@ -45,12 +51,16 @@ import {
 } from '../lib/firestore';
 import {
   extractMemoriesFromChat,
+  generateChatTitle,
   generateJournalFromChat,
   getAvatarCapability,
   getMediaStorageStatus,
   streamCompanionChat,
   synthesizeSpeech,
+  updateJournalFromChat,
 } from '../lib/api';
+import { parseChatThemeJson, serializeChatTheme } from '../lib/chatThemes';
+import { ChatThemeModal } from '../components/ChatThemeModal';
 import { uploadUserMedia } from '../lib/mediaStorage';
 import { safeId } from '../lib/validation';
 import {
@@ -76,6 +86,7 @@ import type {
   AvatarCapability,
   ChatAttachmentKind,
   ChatMessage,
+  ChatThemeConfig,
   MemoryCategory,
   MoodType,
   PersonalityType,
@@ -89,9 +100,19 @@ interface CompanionPageProps {
   initialPrompt?: string;
   onConsumePrompt?: () => void;
   onOpenJournal?: (journalId: string) => void;
+  onOpenMemories?: () => void;
+  externalConvId?: string | null;
+  onSelectConvId?: (id: string | null) => void;
 }
 
-export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }: CompanionPageProps) {
+export function CompanionPage({
+  initialPrompt,
+  onConsumePrompt,
+  onOpenJournal,
+  onOpenMemories,
+  externalConvId,
+  onSelectConvId,
+}: CompanionPageProps) {
   const { user, profile, settings, saveSettings, appName } = useAuth();
   const {
     conversations,
@@ -106,7 +127,12 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
   } = useData();
   const { showToast } = useToast();
 
-  const [activeConvId, setActiveConvId] = useState<string | null>(null);
+  const [activeConvIdState, setActiveConvIdState] = useState<string | null>(externalConvId ?? null);
+  const activeConvId = externalConvId !== undefined ? externalConvId : activeConvIdState;
+  const setActiveConvId = (id: string | null) => {
+    setActiveConvIdState(id);
+    onSelectConvId?.(id);
+  };
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [input, setInput] = useState('');
@@ -114,6 +140,26 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
   const [streamingText, setStreamingText] = useState('');
   const [searchChat, setSearchChat] = useState('');
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
+  const [themeModalOpen, setThemeModalOpen] = useState(false);
+  const [suggestUpdateBanner, setSuggestUpdateBanner] = useState(false);
+  const [updatingExistingJournal, setUpdatingExistingJournal] = useState(false);
+  const [journalUpdatePreview, setJournalUpdatePreview] = useState<{
+    journalId: string;
+    previousTitle: string;
+    previousContent: string;
+    previousMood: MoodType;
+    previousMoodIntensity: number;
+    previousSummary: string;
+    updatedTitle: string;
+    updatedContent: string;
+    updatedSummary: string;
+    updatedMood: MoodType;
+    updatedMoodIntensity: number;
+    updatedTags: string[];
+    changeSummary: string;
+  } | null>(null);
+  const [savingJournalUpdate, setSavingJournalUpdate] = useState(false);
+  const [diffViewMode, setDiffViewMode] = useState<'side' | 'prev' | 'next'>('side');
 
   // Attachment state (image, video, or document)
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -229,10 +275,29 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
   }, [initialPrompt, onConsumePrompt]);
 
   useEffect(() => {
-    if (conversations.length > 0 && !activeConvId) {
-      setActiveConvId(conversations[0].id);
+    if (externalConvId === undefined && conversations.length > 0 && !activeConvId) {
+      setActiveConvIdState(conversations[0].id);
     }
-  }, [conversations, activeConvId]);
+  }, [conversations, activeConvId, externalConvId]);
+
+  const activeConv = useMemo(
+    () => conversations.find((c) => c.id === activeConvId) || null,
+    [conversations, activeConvId]
+  );
+
+  const linkedJournal = useMemo(() => {
+    if (!activeConv) return null;
+    if (activeConv.journalId) {
+      const exact = journals.find((j) => j.id === activeConv.journalId);
+      if (exact) return exact;
+    }
+    return journals.find((j) => j.sourceConversationId === activeConv.id) || null;
+  }, [activeConv, journals]);
+
+  const activeChatTheme = useMemo(
+    () => parseChatThemeJson(activeConv?.chatThemeJson),
+    [activeConv?.chatThemeJson]
+  );
 
   useEffect(() => {
     if (!user || !activeConvId) {
@@ -437,6 +502,27 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
       };
       setMessages((prev) => [...prev, newAssistantMsg]);
       refreshConversations().catch(() => {});
+
+      // Auto-generate a meaningful chat title after the first exchange
+      if (historyForAi.length <= 2) {
+        generateChatTitle([...historyForAi, { role: 'assistant', content: finalText }])
+          .then(async (res) => {
+            if (res.title && user) {
+              await updateConversationMeta(user.uid, convId, { title: res.title });
+              await refreshConversations();
+            }
+          })
+          .catch(() => {});
+      }
+
+      // Gently offer updating linked journal if user requested journal edits in this chat
+      const lastUserText = (historyForAi[historyForAi.length - 1]?.content || '').toLowerCase();
+      if (
+        (activeConv?.journalId || journals.some((j) => j.sourceConversationId === convId)) &&
+        /\b(update|edit|add to|change|revise|rewrite)\b.*\b(journal|entry|diary)\b/.test(lastUserText)
+      ) {
+        setSuggestUpdateBanner(true);
+      }
 
       if (prefAutoSpeak) {
         void handleSpeak(newAssistantMsg);
@@ -785,18 +871,22 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
         isDraft: false,
         isFavorite: false,
       });
+      // Persist permanent bidirectional link on the conversation document
+      if (activeConvId) {
+        await updateConversationMeta(user.uid, activeConvId, { journalId: id }).catch(() => {});
+      }
       // Link journalId back onto attached media items (best-effort)
       for (const mId of journalDraft.mediaIds) {
         await updateMediaItemFields(user.uid, mId, { journalId: id }).catch(() => {});
       }
-      await Promise.all([refreshJournals(), refreshMedia()]);
+      await Promise.all([refreshJournals(), refreshMedia(), refreshConversations()]);
       setJournalDraft(null);
       showToast(
         journalDraft.mediaIds.length > 0
           ? `Journal entry saved with ${journalDraft.mediaIds.length} attached ${
               journalDraft.mediaIds.length === 1 ? 'memory' : 'memories'
             }.`
-          : 'Journal entry saved.',
+          : 'Journal entry saved and linked to this chat.',
         'success'
       );
       onOpenJournal?.(id);
@@ -805,6 +895,121 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
     } finally {
       setSavingJournalDraft(false);
     }
+  };
+
+  const handlePrepareUpdateLinkedJournal = async () => {
+    if (!user || !linkedJournal || messages.length === 0) return;
+    setUpdatingExistingJournal(true);
+    setSuggestUpdateBanner(false);
+    try {
+      const updated = await updateJournalFromChat({
+        existingJournal: {
+          title: linkedJournal.title,
+          content: linkedJournal.content,
+          summary: linkedJournal.summary,
+          mood: linkedJournal.mood,
+          moodIntensity: linkedJournal.moodIntensity,
+          tags: linkedJournal.tags,
+        },
+        messages: messages.map((m) => ({ role: m.role, content: m.content })),
+        writingStyle: settings.writingStyle,
+        language: settings.language,
+      });
+      setJournalUpdatePreview({
+        journalId: linkedJournal.id,
+        previousTitle: linkedJournal.title,
+        previousContent: linkedJournal.content,
+        previousMood: linkedJournal.mood,
+        previousMoodIntensity: linkedJournal.moodIntensity || 5,
+        previousSummary: linkedJournal.summary || '',
+        updatedTitle: updated.title,
+        updatedContent: updated.content,
+        updatedSummary: updated.summary,
+        updatedMood: updated.mood,
+        updatedMoodIntensity: updated.moodIntensity,
+        updatedTags: updated.tags,
+        changeSummary: updated.changeSummary,
+      });
+      setDiffViewMode('side');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not prepare journal update.', 'error');
+    } finally {
+      setUpdatingExistingJournal(false);
+    }
+  };
+
+  const handleConfirmJournalUpdate = async () => {
+    if (!user || !journalUpdatePreview || !linkedJournal) return;
+    setSavingJournalUpdate(true);
+    try {
+      // Save snapshot to immutable revisions subcollection before updating
+      await saveJournalRevision(user.uid, linkedJournal.id, {
+        title: journalUpdatePreview.previousTitle,
+        content: journalUpdatePreview.previousContent,
+        summary: journalUpdatePreview.previousSummary,
+        mood: journalUpdatePreview.previousMood,
+        moodIntensity: journalUpdatePreview.previousMoodIntensity,
+        note: `Before chat update: ${journalUpdatePreview.changeSummary}`.slice(0, 290),
+      });
+      await saveJournal(
+        user.uid,
+        {
+          title: journalUpdatePreview.updatedTitle,
+          content: journalUpdatePreview.updatedContent,
+          summary: journalUpdatePreview.updatedSummary,
+          date: linkedJournal.date,
+          mood: journalUpdatePreview.updatedMood,
+          moodIntensity: journalUpdatePreview.updatedMoodIntensity,
+          tags: journalUpdatePreview.updatedTags,
+          mediaIds: linkedJournal.mediaIds || [],
+          sourceConversationId: activeConvId || linkedJournal.sourceConversationId || '',
+          isDraft: linkedJournal.isDraft,
+          isFavorite: linkedJournal.isFavorite,
+          isMemory: linkedJournal.isMemory,
+        },
+        linkedJournal.id
+      );
+      if (activeConvId) {
+        await updateConversationMeta(user.uid, activeConvId, { journalId: linkedJournal.id }).catch(() => {});
+      }
+      await Promise.all([refreshJournals(), refreshConversations()]);
+      setJournalUpdatePreview(null);
+      showToast('Linked journal updated (previous version saved in history).', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not update journal.', 'error');
+    } finally {
+      setSavingJournalUpdate(false);
+    }
+  };
+
+  const handleToggleChatMemory = async () => {
+    if (!user || !activeConv) return;
+    try {
+      const next = !activeConv.isMemory;
+      await updateConversationMeta(user.uid, activeConv.id, { isMemory: next });
+      await refreshConversations();
+      showToast(next ? 'Chat saved to Memories.' : 'Chat removed from Memories.', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not update memory flag.', 'error');
+    }
+  };
+
+  const handleApplyThemeToThis = async (cfg: ChatThemeConfig) => {
+    if (!user || !activeConvId) return;
+    await updateConversationMeta(user.uid, activeConvId, {
+      chatThemeJson: serializeChatTheme(cfg),
+    });
+    await refreshConversations();
+    showToast('Chat theme applied to this conversation.', 'success');
+  };
+
+  const handleApplyThemeToAll = async (cfg: ChatThemeConfig) => {
+    if (!user) return;
+    const ids = conversations.map((c) => c.id);
+    if (ids.length === 0) return;
+    await applyThemeToAllConversations(user.uid, serializeChatTheme(cfg), ids);
+    await refreshConversations();
+    showToast('Chat theme applied to all conversations.', 'success');
   };
 
   const handleExtractMemories = async () => {
@@ -1070,7 +1275,7 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
             <button
               type="button"
               onClick={handleNewChat}
@@ -1079,37 +1284,90 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
             >
               <Plus className="w-4 h-4" />
             </button>
-            {activeConvId && (
-              <button
-                type="button"
-                onClick={() => setDeleteTargetId(activeConvId)}
-                aria-label="Delete current conversation"
-                title="Delete conversation"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#FECACA] dark:border-[#5B2127] text-xs font-medium text-[#9F1239] dark:text-[#FCA5A5] hover:bg-[#FFF5F5] dark:hover:bg-[#2A1517] transition-colors whitespace-nowrap"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Delete</span>
-              </button>
+            {activeConv && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setThemeModalOpen(true)}
+                  title="Customize chat theme & wallpaper"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E6E2DA] dark:border-[#2A302C] text-xs font-medium hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421] transition-colors whitespace-nowrap"
+                >
+                  <Palette className="w-3.5 h-3.5 text-[#2F5D50] dark:text-[#6BA894]" />
+                  <span className="hidden lg:inline">Theme</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleChatMemory}
+                  title={activeConv.isMemory ? 'Remove chat from Memories' : 'Save chat to Memories'}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                    activeConv.isMemory
+                      ? 'border-[#2F5D50] bg-[#E6EFEC] dark:bg-[#1C2E28] text-[#2F5D50] dark:text-[#6BA894]'
+                      : 'border-[#E6E2DA] dark:border-[#2A302C] hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]'
+                  }`}
+                >
+                  <Bookmark className={`w-3.5 h-3.5 ${activeConv.isMemory ? 'fill-current' : ''}`} />
+                  <span className="hidden xl:inline">{activeConv.isMemory ? 'In Memories' : 'Save Memory'}</span>
+                </button>
+              </>
+            )}
+            {linkedJournal && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onOpenJournal?.(linkedJournal.id)}
+                  title={`Open linked journal: ${linkedJournal.title}`}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#E6EFEC] dark:bg-[#1C2E28] text-[#2F5D50] dark:text-[#6BA894] text-xs font-medium hover:opacity-90 transition-colors whitespace-nowrap"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">View Journal</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePrepareUpdateLinkedJournal}
+                  disabled={updatingExistingJournal || messages.length === 0}
+                  title="Update linked journal with new messages from this chat"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#2F5D50] dark:bg-[#6BA894] text-white dark:text-[#0F1110] text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-colors whitespace-nowrap"
+                >
+                  {updatingExistingJournal ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  )}
+                  <span className="hidden sm:inline">Update Journal</span>
+                </button>
+              </>
             )}
             <button
               type="button"
               onClick={handleConvertToJournal}
               disabled={generatingJournal || messages.length === 0}
+              title={linkedJournal ? 'Create a separate new journal entry' : 'Create journal from this chat'}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E6E2DA] dark:border-[#2A302C] text-xs font-medium hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421] disabled:opacity-50 transition-colors whitespace-nowrap"
             >
               {generatingJournal ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <BookOpen className="w-3.5 h-3.5" />}
-              <span className="hidden sm:inline">Turn into journal</span>
+              <span className="hidden sm:inline">{linkedJournal ? 'New Journal' : 'Create Journal'}</span>
             </button>
             <button
               type="button"
               onClick={handleExtractMemories}
               disabled={extractingMemories || messages.length === 0}
-              title="Save memories from this chat"
+              title="Extract AI memory suggestions from this chat"
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E6E2DA] dark:border-[#2A302C] text-xs font-medium hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421] disabled:opacity-50 transition-colors whitespace-nowrap"
             >
               {extractingMemories ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Brain className="w-3.5 h-3.5" />}
-              <span className="hidden lg:inline">Save memories</span>
+              <span className="hidden xl:inline">Suggest Memories</span>
             </button>
+            {onOpenMemories && (
+              <button
+                type="button"
+                onClick={onOpenMemories}
+                title="Create recap in Memories"
+                className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E6E2DA] dark:border-[#2A302C] text-xs font-medium hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421] whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Recap
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -1131,6 +1389,17 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
               <SlidersHorizontal className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Customize</span>
             </button>
+            {activeConvId && (
+              <button
+                type="button"
+                onClick={() => setDeleteTargetId(activeConvId)}
+                aria-label="Delete current conversation"
+                title="Delete conversation"
+                className="p-1.5 rounded-lg border border-[#FECACA] dark:border-[#5B2127] text-[#9F1239] dark:text-[#FCA5A5] hover:bg-[#FFF5F5] dark:hover:bg-[#2A1517] transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setDrawerOpen((o) => !o)}
@@ -1142,8 +1411,68 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
           </div>
         </div>
 
-        {/* Messages Area */}
-        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 space-y-6">
+        {/* Linked Journal Context & Update Suggestion Banner */}
+        {suggestUpdateBanner && linkedJournal && (
+          <div className="px-4 py-2.5 bg-[#E6EFEC]/90 dark:bg-[#1C2E28]/90 border-b border-[#E6E2DA] dark:border-[#2A302C] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span>
+              Want to update your linked journal <strong>&ldquo;{linkedJournal.title}&rdquo;</strong> with these new details?
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handlePrepareUpdateLinkedJournal}
+                className="px-3 py-1 rounded-lg bg-[#2F5D50] text-white font-medium"
+              >
+                Preview update
+              </button>
+              <button
+                type="button"
+                onClick={() => setSuggestUpdateBanner(false)}
+                className="text-[#6E6A63] hover:underline"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Messages Area with Instagram-style per-conversation theme */}
+        <div className="relative flex-1 overflow-y-auto px-4 sm:px-6 py-6 space-y-6">
+          {activeChatTheme && (
+            <div className="pointer-events-none sticky top-0 -mt-6 -mx-4 sm:-mx-6 h-0 z-0">
+              {activeChatTheme.bgType === 'image' && activeChatTheme.bgImageUrl ? (
+                <div className="fixed lg:absolute inset-0 h-[100vh] pointer-events-none overflow-hidden">
+                  <div
+                    className="absolute inset-0 bg-cover bg-center scale-105"
+                    style={{
+                      backgroundImage: `url("${activeChatTheme.bgImageUrl}")`,
+                      filter: `blur(${activeChatTheme.bgBlur ?? 4}px)`,
+                      opacity: activeChatTheme.bgOpacity ?? 0.72,
+                    }}
+                  />
+                  <div
+                    className="absolute inset-0"
+                    style={{
+                      backgroundColor: activeChatTheme.bgColor,
+                      opacity: Math.max(0.08, 1 - (activeChatTheme.bgOpacity ?? 0.72)),
+                    }}
+                  />
+                </div>
+              ) : (
+                <div
+                  className="absolute inset-x-0 top-0 h-[2000px]"
+                  style={
+                    activeChatTheme.bgType === 'gradient'
+                      ? {
+                          background: `linear-gradient(${activeChatTheme.bgGradientAngle ?? 150}deg, ${activeChatTheme.bgColor}, ${activeChatTheme.bgColor2 || activeChatTheme.bgColor})`,
+                        }
+                      : { backgroundColor: activeChatTheme.bgColor }
+                  }
+                />
+              )}
+            </div>
+          )}
+          <div className="relative z-10 space-y-6">
           {loadingMsgs ? (
             <div className="flex items-center justify-center h-40 text-sm text-[#6E6A63]">
               <Loader2 className="w-4 h-4 animate-spin mr-2" />
@@ -1191,11 +1520,26 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
                 return (
                   <div key={msg.id} className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
                     <div
-                      className={`max-w-[88%] sm:max-w-[80%] rounded-2xl px-4 py-3 ${
-                        isUser
-                          ? 'bg-[#2F5D50] dark:bg-[#234339] text-white'
-                          : 'bg-[#F5F3EE] dark:bg-[#1F2421] text-[#1C1917] dark:text-[#F3F2EE]'
+                      className={`max-w-[88%] sm:max-w-[80%] rounded-2xl px-4 py-3 shadow-xs ${
+                        !activeChatTheme
+                          ? isUser
+                            ? 'bg-[#2F5D50] dark:bg-[#234339] text-white'
+                            : 'bg-[#F5F3EE] dark:bg-[#1F2421] text-[#1C1917] dark:text-[#F3F2EE]'
+                          : ''
                       }`}
+                      style={
+                        activeChatTheme
+                          ? isUser
+                            ? {
+                                backgroundColor: activeChatTheme.userBubbleColor,
+                                color: activeChatTheme.userTextColor,
+                              }
+                            : {
+                                backgroundColor: activeChatTheme.aiBubbleColor,
+                                color: activeChatTheme.aiTextColor,
+                              }
+                          : undefined
+                      }
                     >
                       {editingMsgId === msg.id ? (
                         <div className="space-y-2 min-w-[240px]">
@@ -1338,6 +1682,7 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
               <div ref={bottomRef} />
             </div>
           )}
+          </div>
         </div>
 
         {/* Composer */}
@@ -1866,6 +2211,115 @@ export function CompanionPage({ initialPrompt, onConsumePrompt, onOpenJournal }:
           </div>
         </div>
       )}
+
+      {/* Update Existing Linked Journal Diff & Confirmation Modal */}
+      {journalUpdatePreview && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <div className="absolute inset-0 bg-black/50" onClick={() => setJournalUpdatePreview(null)} />
+          <div className="relative w-full max-w-4xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-[#161917] border border-[#E6E2DA] dark:border-[#2A302C] p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-serif-display text-xl font-medium">Review journal update</h3>
+                <p className="text-xs text-[#6E6A63] dark:text-[#9EA39C] mt-1">
+                  {journalUpdatePreview.changeSummary} · Your previous version will be saved automatically in Version History so you can restore it anytime.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setJournalUpdatePreview(null)}
+                className="p-1.5 rounded-lg hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1 p-1 rounded-lg bg-[#F2F0EB] dark:bg-[#1F2421] w-fit text-xs">
+              {[
+                { id: 'side' as const, label: 'Compare side by side' },
+                { id: 'prev' as const, label: 'Previous version' },
+                { id: 'next' as const, label: 'Updated version' },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setDiffViewMode(tab.id)}
+                  className={`px-3 py-1.5 rounded-md font-medium ${
+                    diffViewMode === tab.id ? 'bg-white dark:bg-[#161917] shadow-xs' : 'text-[#6E6A63]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className={`grid gap-4 ${diffViewMode === 'side' ? 'md:grid-cols-2' : 'grid-cols-1'}`}>
+              {diffViewMode !== 'next' && (
+                <div className="rounded-xl border border-[#E6E2DA] dark:border-[#2A302C] bg-[#FAF9F6] dark:bg-[#121513] p-4 space-y-2">
+                  <p className="text-[11px] font-medium uppercase tracking-wide text-[#6E6A63]">
+                    Previous version
+                  </p>
+                  <p className="font-serif-display text-base font-medium">
+                    {journalUpdatePreview.previousTitle}
+                  </p>
+                  <p className="text-xs whitespace-pre-wrap leading-relaxed text-[#6E6A63] dark:text-[#9EA39C] max-h-72 overflow-y-auto">
+                    {journalUpdatePreview.previousContent}
+                  </p>
+                </div>
+              )}
+
+              {diffViewMode !== 'prev' && (
+                <div className="rounded-xl border border-[#2F5D50]/50 bg-[#E6EFEC]/30 dark:bg-[#1C2E28]/30 p-4 space-y-2">
+                  <p className="text-[11px] font-medium uppercase tracking-wide text-[#2F5D50] dark:text-[#6BA894]">
+                    Updated version (editable)
+                  </p>
+                  <input
+                    value={journalUpdatePreview.updatedTitle}
+                    onChange={(e) =>
+                      setJournalUpdatePreview((p) => (p ? { ...p, updatedTitle: e.target.value } : p))
+                    }
+                    className="w-full font-serif-display text-base font-medium bg-transparent border-b border-[#E6E2DA] dark:border-[#2A302C] pb-1 focus:outline-none"
+                  />
+                  <textarea
+                    rows={10}
+                    value={journalUpdatePreview.updatedContent}
+                    onChange={(e) =>
+                      setJournalUpdatePreview((p) => (p ? { ...p, updatedContent: e.target.value } : p))
+                    }
+                    className="w-full text-xs leading-relaxed bg-transparent focus:outline-none resize-y"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#E6E2DA] dark:border-[#2A302C]">
+              <button
+                type="button"
+                onClick={() => setJournalUpdatePreview(null)}
+                className="px-4 py-2 rounded-xl text-xs text-[#6E6A63] hover:bg-[#F2F0EB]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingJournalUpdate}
+                onClick={handleConfirmJournalUpdate}
+                className="px-5 py-2 rounded-xl bg-[#2F5D50] dark:bg-[#6BA894] text-white dark:text-[#0F1110] text-xs font-medium disabled:opacity-60"
+              >
+                {savingJournalUpdate ? 'Updating...' : 'Confirm & update journal'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Instagram-style Chat Theme Modal */}
+      <ChatThemeModal
+        open={themeModalOpen}
+        currentTheme={activeChatTheme}
+        onClose={() => setThemeModalOpen(false)}
+        onApplyToThis={handleApplyThemeToThis}
+        onApplyToAll={handleApplyThemeToAll}
+      />
 
       <ConfirmDialog
         open={Boolean(deleteTargetId)}

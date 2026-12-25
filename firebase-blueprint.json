@@ -34,6 +34,16 @@
         "notificationsEnabled": { "type": "boolean" },
         "memoryEnabled": { "type": "boolean" },
         "journalContextEnabled": { "type": "boolean" },
+        "seasonMode": { "type": "string", "enum": ["auto", "manual", "off"] },
+        "manualSeason": { "type": "string", "enum": ["winter", "spring", "summer", "autumn"] },
+        "hemisphere": { "type": "string", "enum": ["north", "south"] },
+        "accentColor": { "type": "string", "maxLength": 20 },
+        "bgTint": { "type": "string", "enum": ["default", "paper", "soft", "crisp"] },
+        "fontStyle": { "type": "string", "enum": ["serif", "sans", "editorial"] },
+        "autoMemorySuggestions": { "type": "boolean" },
+        "autoRecapGeneration": { "type": "boolean" },
+        "askBeforeSavingMemory": { "type": "boolean" },
+        "memoryFrequency": { "type": "string", "enum": ["daily", "weekly", "monthly"] },
         "updatedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -56,11 +66,28 @@
         "sourceConversationId": { "type": "string", "maxLength": 128 },
         "isDraft": { "type": "boolean" },
         "isFavorite": { "type": "boolean" },
+        "isMemory": { "type": "boolean" },
         "wordCount": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "title", "content", "date", "mood", "isDraft", "isFavorite", "createdAt", "updatedAt"]
+    },
+    "JournalRevision": {
+      "title": "JournalRevision",
+      "description": "Previous snapshot of a journal entry before an update.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "content": { "type": "string", "maxLength": 50000 },
+        "summary": { "type": "string", "maxLength": 800 },
+        "mood": { "type": "string", "enum": ["happy", "excited", "peaceful", "grateful", "neutral", "sad", "anxious", "stressed", "angry", "confused"] },
+        "moodIntensity": { "type": "integer" },
+        "note": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "content", "mood", "createdAt"]
     },
     "Conversation": {
       "title": "Conversation",
@@ -71,6 +98,12 @@
         "title": { "type": "string", "minLength": 1, "maxLength": 160 },
         "lastMessagePreview": { "type": "string", "maxLength": 300 },
         "messageCount": { "type": "integer" },
+        "pinned": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "isMemory": { "type": "boolean" },
+        "journalId": { "type": "string", "maxLength": 128 },
+        "dateKey": { "type": "string", "maxLength": 10 },
+        "chatThemeJson": { "type": "string", "maxLength": 3500 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -105,6 +138,11 @@
         "content": { "type": "string", "minLength": 1, "maxLength": 600 },
         "approved": { "type": "boolean" },
         "source": { "type": "string", "enum": ["manual", "ai_suggested"] },
+        "sourceType": { "type": "string", "enum": ["chat", "journal", "video", "photo", "manual", "ai"] },
+        "sourceId": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 10 },
+        "collectionName": { "type": "string", "maxLength": 80 },
+        "isFavorite": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -159,6 +197,9 @@
         "processingStatus": { "type": "string", "enum": ["none", "processing", "completed", "error"] },
         "processingError": { "type": "string", "maxLength": 500 },
         "journalId": { "type": "string", "maxLength": 128 },
+        "isMemory": { "type": "boolean" },
+        "inGallery": { "type": "boolean" },
+        "collectionName": { "type": "string", "maxLength": 80 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -204,7 +245,7 @@
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "periodType": { "type": "string", "enum": ["weekly", "monthly"] },
+        "periodType": { "type": "string", "enum": ["daily", "weekly", "monthly", "yearly"] },
         "periodKey": { "type": "string", "minLength": 4, "maxLength": 16 },
         "title": { "type": "string", "minLength": 1, "maxLength": 180 },
         "story": { "type": "string", "maxLength": 20000 },
@@ -214,6 +255,7 @@
         "moodSummary": { "type": "string", "maxLength": 1200 },
         "reflectionPrompt": { "type": "string", "maxLength": 600 },
         "mediaIds": { "type": "array" },
+        "isFavorite": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -233,6 +275,23 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "title", "date", "isImportant", "createdAt", "updatedAt"]
+    },
+    "MemoryCollection": {
+      "title": "MemoryCollection",
+      "description": "User-created album or collection referencing journals, chats, media, and memories without duplication.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 400 },
+        "journalIds": { "type": "array" },
+        "conversationIds": { "type": "array" },
+        "mediaIds": { "type": "array" },
+        "memoryIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -247,6 +306,10 @@
     "/users/{userId}/journals/{journalId}": {
       "schema": { "$ref": "#/entities/JournalEntry" },
       "description": "Owner-only journal entries and drafts."
+    },
+    "/users/{userId}/journals/{journalId}/revisions/{revisionId}": {
+      "schema": { "$ref": "#/entities/JournalRevision" },
+      "description": "Owner-only journal revision snapshots."
     },
     "/users/{userId}/conversations/{conversationId}": {
       "schema": { "$ref": "#/entities/Conversation" },
@@ -278,11 +341,15 @@
     },
     "/users/{userId}/recaps/{recapId}": {
       "schema": { "$ref": "#/entities/Recap" },
-      "description": "Owner-only weekly insights and monthly recaps."
+      "description": "Owner-only daily, weekly, monthly, and yearly recaps."
     },
     "/users/{userId}/events/{eventId}": {
       "schema": { "$ref": "#/entities/LifeEvent" },
       "description": "Owner-only important life events."
+    },
+    "/users/{userId}/collections/{collectionId}": {
+      "schema": { "$ref": "#/entities/MemoryCollection" },
+      "description": "Owner-only memory collections and albums."
     }
   }
 }

@@ -298,6 +298,90 @@ export async function generateMemoryReel(payload: {
   });
 }
 
+export async function generateChatTitle(
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>
+): Promise<{ title: string }> {
+  return apiFetch('/api/ai/generate-title', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages }),
+  });
+}
+
+export async function updateJournalFromChat(payload: {
+  existingJournal: {
+    title: string;
+    content: string;
+    summary?: string;
+    mood: MoodType;
+    moodIntensity?: number;
+    tags?: string[];
+  };
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  writingStyle?: string;
+  language?: string;
+}): Promise<{
+  title: string;
+  content: string;
+  summary: string;
+  mood: MoodType;
+  moodIntensity: number;
+  tags: string[];
+  changeSummary: string;
+}> {
+  return apiFetch('/api/ai/update-journal-from-chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function suggestMemoriesAndConnections(payload: {
+  journals: Array<{ id: string; date: string; title: string; mood?: string; excerpt: string }>;
+  conversations?: Array<{ id: string; date?: string; title: string; preview: string }>;
+  mediaTitles?: Array<{ id: string; date: string; title: string; type: string }>;
+  existingMemories?: string[];
+}): Promise<{
+  suggestions: Array<{
+    category: 'preference' | 'event' | 'goal' | 'topic' | 'relationship' | 'fact' | 'summary';
+    content: string;
+    date: string;
+    sourceType: 'chat' | 'journal' | 'video' | 'photo' | 'ai';
+    sourceId?: string;
+  }>;
+  connections: Array<{ title: string; description: string; dates: string[] }>;
+}> {
+  return apiFetch('/api/ai/suggest-memories', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function generatePeriodRecap(payload: {
+  periodType: 'daily' | 'weekly' | 'monthly' | 'yearly';
+  periodLabel: string;
+  journals: Array<{ date: string; title: string; mood?: string; excerpt: string }>;
+  moods: Array<{ date: string; mood: string; intensity: number }>;
+  events?: Array<{ date: string; title: string; description?: string }>;
+  mediaTitles?: string[];
+  chatSummaries?: Array<{ title: string; preview: string }>;
+}): Promise<{
+  title: string;
+  story: string;
+  events: string[];
+  highlights: string[];
+  achievements: string[];
+  moodSummary: string;
+  reflectionPrompt: string;
+}> {
+  return apiFetch('/api/ai/generate-recap', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function getAvatarCapability(): Promise<AvatarCapability> {
   return apiFetch('/api/ai/avatar-capability');
 }

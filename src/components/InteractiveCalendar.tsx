@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
 import { MOOD_MAP, todayISO } from '../lib/constants';
+import { detectSeason, SEASON_CONFIGS } from '../lib/theme';
 import type { JournalEntry, MediaItem, MoodRecord } from '../types';
 
 interface InteractiveCalendarProps {
@@ -18,9 +20,12 @@ export function InteractiveCalendar({
   selectedDate,
   onSelectDate,
 }: InteractiveCalendarProps) {
+  const { settings } = useAuth();
   const now = new Date();
   const [viewYear, setViewYear] = useState(now.getFullYear());
   const [viewMonth, setViewMonth] = useState(now.getMonth()); // 0-indexed
+  const monthSeason = detectSeason(new Date(viewYear, viewMonth, 15), settings.hemisphere || 'north');
+  const seasonMeta = SEASON_CONFIGS[monthSeason];
 
   const today = todayISO();
 
@@ -78,7 +83,18 @@ export function InteractiveCalendar({
   return (
     <div className="rounded-2xl border border-[#E6E2DA] dark:border-[#2A302C] bg-white dark:bg-[#161917] p-5">
       <div className="flex items-center justify-between mb-4">
-        <h3 className="font-serif-display text-lg font-medium">{monthLabel}</h3>
+        <div>
+          <h3 className="font-serif-display text-lg font-medium">{monthLabel}</h3>
+          {settings.seasonMode !== 'off' && (
+            <p className="text-[11px] text-[#6E6A63] dark:text-[#9EA39C] flex items-center gap-1.5 mt-0.5">
+              <span
+                className="w-2 h-2 rounded-full inline-block"
+                style={{ backgroundColor: seasonMeta.light.accent }}
+              />
+              <span>{seasonMeta.label} season</span>
+            </p>
+          )}
+        </div>
         <div className="flex items-center gap-1">
           <button
             type="button"

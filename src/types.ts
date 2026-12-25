@@ -29,6 +29,12 @@ export type ResponseLengthType = 'balanced' | 'short' | 'detailed' | 'structured
 
 export type VoiceAccessConsent = 'unset' | 'granted' | 'denied';
 
+export type SeasonType = 'winter' | 'spring' | 'summer' | 'autumn';
+export type SeasonMode = 'auto' | 'manual' | 'off';
+export type BgTintType = 'default' | 'paper' | 'soft' | 'crisp';
+export type FontStyleType = 'serif' | 'sans' | 'editorial';
+export type MemoryFrequencyType = 'daily' | 'weekly' | 'monthly';
+
 export type TtsVoice = 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
 
 export type MemoryCategory =
@@ -39,6 +45,23 @@ export type MemoryCategory =
   | 'relationship'
   | 'fact'
   | 'summary';
+
+export interface ChatThemeConfig {
+  presetId: string;
+  bgType: 'solid' | 'gradient' | 'image';
+  bgColor: string;
+  bgColor2?: string;
+  bgGradientAngle?: number;
+  bgImageUrl?: string;
+  bgOpacity?: number; // 0.1 - 1
+  bgBlur?: number; // 0 - 16
+  userBubbleColor: string;
+  userTextColor: string;
+  aiBubbleColor: string;
+  aiTextColor: string;
+  accentColor?: string;
+  customPalette?: string[];
+}
 
 export type NavSection =
   | 'dashboard'
@@ -79,6 +102,18 @@ export interface UserSettings {
   notificationsEnabled: boolean;
   memoryEnabled: boolean;
   journalContextEnabled: boolean;
+  // Seasonal & Theme customization
+  seasonMode?: SeasonMode;
+  manualSeason?: SeasonType;
+  hemisphere?: 'north' | 'south';
+  accentColor?: string;
+  bgTint?: BgTintType;
+  fontStyle?: FontStyleType;
+  // AI-initiated Memories & Recaps controls
+  autoMemorySuggestions?: boolean;
+  autoRecapGeneration?: boolean;
+  askBeforeSavingMemory?: boolean;
+  memoryFrequency?: MemoryFrequencyType;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -97,9 +132,22 @@ export interface JournalEntry {
   sourceConversationId?: string;
   isDraft: boolean;
   isFavorite: boolean;
+  isMemory?: boolean;
   wordCount?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface JournalRevision {
+  id: string;
+  ownerId: string;
+  title: string;
+  content: string;
+  summary?: string;
+  mood: MoodType;
+  moodIntensity?: number;
+  note?: string;
+  createdAt?: unknown;
 }
 
 export interface Conversation {
@@ -108,6 +156,12 @@ export interface Conversation {
   title: string;
   lastMessagePreview: string;
   messageCount: number;
+  pinned?: boolean;
+  archived?: boolean;
+  isMemory?: boolean;
+  journalId?: string;
+  dateKey?: string;
+  chatThemeJson?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -136,6 +190,11 @@ export interface MemoryItem {
   content: string;
   approved: boolean;
   source: 'manual' | 'ai_suggested';
+  sourceType?: 'chat' | 'journal' | 'video' | 'photo' | 'manual' | 'ai';
+  sourceId?: string;
+  date?: string;
+  collectionName?: string;
+  isFavorite?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -182,6 +241,9 @@ export interface MediaItem {
   processingStatus: 'none' | 'processing' | 'completed' | 'error';
   processingError?: string;
   journalId?: string;
+  isMemory?: boolean;
+  inGallery?: boolean;
+  collectionName?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -215,7 +277,7 @@ export interface GoalItem {
 export interface RecapItem {
   id: string;
   ownerId: string;
-  periodType: 'weekly' | 'monthly';
+  periodType: 'daily' | 'weekly' | 'monthly' | 'yearly';
   periodKey: string;
   title: string;
   story: string;
@@ -225,6 +287,7 @@ export interface RecapItem {
   moodSummary?: string;
   reflectionPrompt?: string;
   mediaIds?: string[];
+  isFavorite?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -236,6 +299,19 @@ export interface LifeEvent {
   date: string;
   description?: string;
   isImportant: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface MemoryCollection {
+  id: string;
+  ownerId: string;
+  name: string;
+  description?: string;
+  journalIds?: string[];
+  conversationIds?: string[];
+  mediaIds?: string[];
+  memoryIds?: string[];
   createdAt?: unknown;
   updatedAt?: unknown;
 }

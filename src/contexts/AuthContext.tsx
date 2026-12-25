@@ -19,7 +19,8 @@ import {
   updateUserProfile,
   updateUserSettings,
 } from '../lib/firestore';
-import type { UserProfile, UserSettings } from '../types';
+import { applyAppTheme, resolveActiveSeason } from '../lib/theme';
+import type { SeasonType, UserProfile, UserSettings } from '../types';
 
 const DEFAULT_SETTINGS: UserSettings = {
   ownerId: '',
@@ -32,6 +33,16 @@ const DEFAULT_SETTINGS: UserSettings = {
   notificationsEnabled: false,
   memoryEnabled: true,
   journalContextEnabled: true,
+  seasonMode: 'auto',
+  manualSeason: 'spring',
+  hemisphere: 'north',
+  accentColor: '',
+  bgTint: 'default',
+  fontStyle: 'serif',
+  autoMemorySuggestions: true,
+  autoRecapGeneration: true,
+  askBeforeSavingMemory: true,
+  memoryFrequency: 'weekly',
 };
 
 interface AuthContextValue {
@@ -41,6 +52,7 @@ interface AuthContextValue {
   profile: UserProfile | null;
   settings: UserSettings;
   appName: string;
+  activeSeason: SeasonType | null;
   loginWithGoogle: () => Promise<void>;
   loginWithEmail: (email: string, password: string) => Promise<void>;
   signupWithEmail: (name: string, email: string, password: string) => Promise<void>;
@@ -52,21 +64,10 @@ interface AuthContextValue {
   saveSettings: (updates: Partial<Omit<UserSettings, 'ownerId' | 'createdAt' | 'updatedAt'>>) => Promise<void>;
   deleteAccount: () => Promise<void>;
   setLocalTheme: (theme: 'light' | 'dark' | 'system') => void;
+  previewTheme: (partial: Partial<UserSettings>) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
-
-function applyThemeClass(theme: 'light' | 'dark' | 'system') {
-  const prefersDark =
-    typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
-  const isDark = theme === 'dark' || (theme === 'system' && prefersDark);
-  document.documentElement.classList.toggle('dark', isDark);
-  try {
-    localStorage.setItem('solis_theme', theme);
-  } catch {
-    // ignore storage errors
-  }
-}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -75,20 +76,41 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [settings, setSettings] = useState<UserSettings>(() => {
     let initialTheme: 'light' | 'dark' | 'system' = 'light';
+    let extraPrefs: Partial<UserSettings> = {};
     try {
       const saved = localStorage.getItem('solis_theme');
       if (saved === 'light' || saved === 'dark' || saved === 'system') {
         initialTheme = saved;
       }
+      const rawPrefs = localStorage.getItem('solis_theme_prefs');
+      if (rawPrefs) {
+        const parsed = JSON.parse(rawPrefs) as Partial<UserSettings>;
+        extraPrefs = {
+          seasonMode: parsed.seasonMode || 'auto',
+          manualSeason: parsed.manualSeason || 'spring',
+          hemisphere: parsed.hemisphere || 'north',
+          accentColor: typeof parsed.accentColor === 'string' ? parsed.accentColor : '',
+          bgTint: parsed.bgTint || 'default',
+          fontStyle: parsed.fontStyle || 'serif',
+        };
+      }
     } catch {
       // ignore
     }
-    return { ...DEFAULT_SETTINGS, theme: initialTheme };
+    return { ...DEFAULT_SETTINGS, ...extraPrefs, theme: initialTheme };
   });
 
   useEffect(() => {
-    applyThemeClass(settings.theme);
-  }, [settings.theme]);
+    applyAppTheme(settings);
+  }, [settings]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || settings.theme !== 'system') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const handler = () => applyAppTheme(settings);
+    mq.addEventListener?.('change', handler);
+    return () => mq.removeEventListener?.('change', handler);
+  }, [settings]);
 
   useEffect(() => {
     testFirestoreConnection().catch(() => {});
@@ -114,8 +136,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             photoURL: firebaseUser.photoURL || '',
           });
           setProfile(loaded.profile);
-          setSettings(loaded.settings);
-          applyThemeClass(loaded.settings.theme);
+          setSettings({ ...DEFAULT_SETTINGS, ...loaded.settings });
+          applyAppTheme({ ...DEFAULT_SETTINGS, ...loaded.settings });
         } catch (err) {
           console.error('Failed loading user profile:', getUserFriendlyError(err));
         }
@@ -205,7 +227,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     async (updates: Partial<Omit<UserSettings, 'ownerId' | 'createdAt' | 'updatedAt'>>) => {
       setSettings((prev) => {
         const next = { ...prev, ...updates };
-        if (updates.theme) applyThemeClass(updates.theme);
+        applyAppTheme(next);
         return next;
       });
       if (auth.currentUser && auth.currentUser.emailVerified) {
@@ -216,9 +238,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const setLocalTheme = useCallback((theme: 'light' | 'dark' | 'system') => {
-    setSettings((prev) => ({ ...prev, theme }));
-    applyThemeClass(theme);
+    setSettings((prev) => {
+      const next = { ...prev, theme };
+      applyAppTheme(next);
+      return next;
+    });
   }, []);
+
+  const previewTheme = useCallback(
+    (partial: Partial<UserSettings>) => {
+      applyAppTheme({ ...settings, ...partial });
+    },
+    [settings]
+  );
 
   const deleteAccount = useCallback(async () => {
     const current = auth.currentUser;
@@ -230,6 +262,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const appName = settings.appName?.trim() || 'Solis';
+  const activeSeason = resolveActiveSeason(settings);
 
   useEffect(() => {
     document.title = `${appName} — Daily Journal & Life Companion`;
@@ -244,6 +277,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         profile,
         settings,
         appName,
+        activeSeason,
         loginWithGoogle,
         loginWithEmail,
         signupWithEmail,
@@ -255,6 +289,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         saveSettings,
         deleteAccount,
         setLocalTheme,
+        previewTheme,
       }}
     >
       {children}

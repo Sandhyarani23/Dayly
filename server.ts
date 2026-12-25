@@ -1458,6 +1458,359 @@ Return structured JSON with:
   }
 });
 
+// Generate a meaningful, concise 3-6 word chat title
+app.post('/api/ai/generate-title', requireAuth, rateLimit(30), async (req: AuthenticatedRequest, res: Response) => {
+  if (!isGeminiConfigured()) {
+    res.status(503).json(normalizeGeminiError('missing'));
+    return;
+  }
+  const schema = z.object({
+    messages: z
+      .array(z.object({ role: z.enum(['user', 'assistant']), content: z.string().min(1).max(4000) }))
+      .min(1)
+      .max(12),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid conversation data for title generation.' });
+    return;
+  }
+  const snippet = parsed.data.messages
+    .slice(0, 6)
+    .map((m) => `${m.role === 'user' ? 'User' : 'Companion'}: ${m.content.slice(0, 400)}`)
+    .join('\n');
+
+  try {
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Write a concise, warm, meaningful 3 to 6 word title summarizing the main topic of this journal chat. Return ONLY the title text, no quotes, no trailing period.\n\n${snippet}`,
+        store: false,
+        generation_config: { thinking_level: 'minimal' },
+      })
+    );
+    const title = (interaction.output_text || '')
+      .replace(/^["'`]+|["'`]+$/g, '')
+      .replace(/\.+$/, '')
+      .trim()
+      .slice(0, 80);
+    res.json({ title: title || 'Daily reflection' });
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+
+// Update an existing journal entry from its continued linked conversation without losing existing content
+app.post(
+  '/api/ai/update-journal-from-chat',
+  requireAuth,
+  rateLimit(15),
+  async (req: AuthenticatedRequest, res: Response) => {
+    if (!isGeminiConfigured()) {
+      res.status(503).json(normalizeGeminiError('missing'));
+      return;
+    }
+    const schema = z.object({
+      existingJournal: z.object({
+        title: z.string().max(180),
+        content: z.string().max(40000),
+        summary: z.string().max(800).optional(),
+        mood: z.string().max(30),
+        moodIntensity: z.number().min(1).max(10).optional(),
+        tags: z.array(z.string().max(40)).max(12).optional(),
+      }),
+      messages: z
+        .array(z.object({ role: z.enum(['user', 'assistant']), content: z.string().min(1).max(16000) }))
+        .min(1)
+        .max(80),
+      writingStyle: z.string().max(40).optional(),
+      language: z.string().max(40).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid journal update payload.' });
+      return;
+    }
+
+    const { existingJournal, messages, writingStyle, language } = parsed.data;
+    const transcript = messages
+      .map((m) => `${m.role === 'user' ? 'User' : 'Companion'}: ${m.content}`)
+      .join('\n\n');
+
+    try {
+      const interaction = await withRetry(() =>
+        ai.interactions.create({
+          model: 'gemini-helium',
+          input: `Update the EXISTING first-person journal entry below by thoughtfully weaving in new facts, feelings, clarifications, or edits requested in the continued conversation.
+STRICT RULES:
+1. Preserve ALL meaningful existing details and paragraphs unless the user explicitly asked to revise or remove them.
+2. Never invent events, people, or facts not present in the existing entry or the conversation.
+3. Keep the voice consistent with style "${writingStyle || 'Conversational'}" in "${language || 'English'}".
+4. Provide a concise changeSummary describing what was added or refined.
+
+EXISTING JOURNAL:
+Title: ${existingJournal.title}
+Mood: ${existingJournal.mood} (${existingJournal.moodIntensity || 5}/10)
+Tags: ${(existingJournal.tags || []).join(', ')}
+Content:
+${existingJournal.content}
+
+FULL CONVERSATION:
+${transcript}`,
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                title: { type: 'string' },
+                content: { type: 'string' },
+                summary: { type: 'string' },
+                mood: { type: 'string', enum: [...MOOD_OPTIONS] },
+                moodIntensity: { type: 'integer', minimum: 1, maximum: 10 },
+                tags: { type: 'array', items: { type: 'string' } },
+                changeSummary: { type: 'string', description: '1 short sentence explaining what changed.' },
+              },
+              required: ['title', 'content', 'summary', 'mood', 'moodIntensity', 'tags', 'changeSummary'],
+            },
+          },
+        })
+      );
+
+      const updated = extractJsonFromText<{
+        title: string;
+        content: string;
+        summary: string;
+        mood: string;
+        moodIntensity: number;
+        tags: string[];
+        changeSummary: string;
+      }>(interaction.output_text);
+
+      res.json({
+        ...updated,
+        tags: (updated.tags || []).slice(0, 10),
+      });
+    } catch (err) {
+      const info = normalizeGeminiError(err);
+      res.status(info.status).json({ error: info.message, code: info.code });
+    }
+  }
+);
+
+// Proactively detect meaningful experiences and connect related memories across dates
+app.post('/api/ai/suggest-memories', requireAuth, rateLimit(12), async (req: AuthenticatedRequest, res: Response) => {
+  if (!isGeminiConfigured()) {
+    res.status(503).json(normalizeGeminiError('missing'));
+    return;
+  }
+  const schema = z.object({
+    journals: z
+      .array(
+        z.object({
+          id: z.string().max(128),
+          date: z.string().max(20),
+          title: z.string().max(180),
+          mood: z.string().max(30).optional(),
+          excerpt: z.string().max(600),
+        })
+      )
+      .max(30),
+    conversations: z
+      .array(
+        z.object({
+          id: z.string().max(128),
+          date: z.string().max(20).optional(),
+          title: z.string().max(160),
+          preview: z.string().max(300),
+        })
+      )
+      .max(25)
+      .optional(),
+    mediaTitles: z
+      .array(z.object({ id: z.string().max(128), date: z.string().max(20), title: z.string().max(180), type: z.string().max(20) }))
+      .max(25)
+      .optional(),
+    existingMemories: z.array(z.string().max(400)).max(80).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid memory suggestion payload.' });
+    return;
+  }
+
+  const { journals, conversations = [], mediaTitles = [], existingMemories = [] } = parsed.data;
+  if (journals.length === 0 && conversations.length === 0 && mediaTitles.length === 0) {
+    res.json({ suggestions: [], connections: [] });
+    return;
+  }
+
+  try {
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: `You are Solis's thoughtful memory curator. Review the user's real records below and:
+1. Suggest up to 6 genuinely meaningful, durable memories worth keeping (achievements, career milestones, trips, goals, relationships, breakthroughs, celebrations, meaningful days).
+2. Identify up to 3 meaningful connections linking related experiences across DIFFERENT dates.
+
+STRICT RULES:
+- Never fabricate any event, person, or date. Only cite items explicitly below.
+- Do NOT duplicate any already saved memory listed below.
+- Return empty arrays if nothing stands out.
+
+ALREADY SAVED MEMORIES (DO NOT DUPLICATE):
+${existingMemories.map((m) => `- ${m}`).join('\n') || 'None'}
+
+JOURNALS:
+${JSON.stringify(journals, null, 2)}
+
+CHATS:
+${JSON.stringify(conversations, null, 2)}
+
+MEDIA:
+${JSON.stringify(mediaTitles, null, 2)}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              suggestions: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    category: {
+                      type: 'string',
+                      enum: ['preference', 'event', 'goal', 'topic', 'relationship', 'fact', 'summary'],
+                    },
+                    content: { type: 'string' },
+                    date: { type: 'string' },
+                    sourceType: { type: 'string', enum: ['chat', 'journal', 'video', 'photo', 'ai'] },
+                    sourceId: { type: 'string' },
+                  },
+                  required: ['category', 'content', 'date', 'sourceType'],
+                },
+              },
+              connections: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    title: { type: 'string' },
+                    description: { type: 'string' },
+                    dates: { type: 'array', items: { type: 'string' } },
+                  },
+                  required: ['title', 'description', 'dates'],
+                },
+              },
+            },
+            required: ['suggestions', 'connections'],
+          },
+        },
+      })
+    );
+    const data = extractJsonFromText<{
+      suggestions: Array<{ category: string; content: string; date: string; sourceType: string; sourceId?: string }>;
+      connections: Array<{ title: string; description: string; dates: string[] }>;
+    }>(interaction.output_text, { suggestions: [], connections: [] });
+    res.json({
+      suggestions: (data.suggestions || []).slice(0, 6),
+      connections: (data.connections || []).slice(0, 3),
+    });
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+
+// Unified Daily / Weekly / Monthly / Yearly Recap generator
+app.post('/api/ai/generate-recap', requireAuth, rateLimit(12), async (req: AuthenticatedRequest, res: Response) => {
+  if (!isGeminiConfigured()) {
+    res.status(503).json(normalizeGeminiError('missing'));
+    return;
+  }
+  const schema = z.object({
+    periodType: z.enum(['daily', 'weekly', 'monthly', 'yearly']),
+    periodLabel: z.string().min(1).max(80),
+    journals: z.array(
+      z.object({
+        date: z.string(),
+        title: z.string(),
+        mood: z.string().optional(),
+        excerpt: z.string().max(800),
+      })
+    ),
+    moods: z.array(z.object({ date: z.string(), mood: z.string(), intensity: z.number() })),
+    events: z.array(z.object({ date: z.string(), title: z.string(), description: z.string().optional() })).optional(),
+    mediaTitles: z.array(z.string().max(160)).max(40).optional(),
+    chatSummaries: z.array(z.object({ title: z.string().max(160), preview: z.string().max(300) })).max(20).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid recap payload.' });
+    return;
+  }
+  const { periodType, periodLabel, journals, moods, events = [], mediaTitles = [], chatSummaries = [] } = parsed.data;
+  if (journals.length === 0 && moods.length === 0 && events.length === 0 && mediaTitles.length === 0 && chatSummaries.length === 0) {
+    res.status(400).json({
+      error: `No entries, chats, moods, events, or media were found for ${periodLabel} yet.`,
+    });
+    return;
+  }
+
+  try {
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Craft a warm, grounded ${periodType} recap for ${periodLabel}.
+STRICT RULE: NEVER fabricate memories, people, trips, or events. Only weave together what is explicitly present below.
+
+Journals:
+${JSON.stringify(journals, null, 2)}
+
+Chats:
+${JSON.stringify(chatSummaries, null, 2)}
+
+Moods:
+${JSON.stringify(moods, null, 2)}
+
+Important events:
+${JSON.stringify(events, null, 2)}
+
+Photo/Video diary titles:
+${JSON.stringify(mediaTitles, null, 2)}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              story: { type: 'string', description: 'Warm narrative recap tailored to the period length.' },
+              events: { type: 'array', items: { type: 'string' } },
+              highlights: { type: 'array', items: { type: 'string' } },
+              achievements: { type: 'array', items: { type: 'string' } },
+              moodSummary: { type: 'string' },
+              reflectionPrompt: { type: 'string' },
+            },
+            required: ['title', 'story', 'events', 'highlights', 'achievements', 'moodSummary', 'reflectionPrompt'],
+          },
+        },
+      })
+    );
+    const recap = extractJsonFromText(interaction.output_text);
+    res.json(recap);
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+
 // Global error handler for API
 app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   console.error('Unhandled API error:', err);

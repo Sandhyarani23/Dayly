@@ -8,6 +8,7 @@ import { DataProvider, useData } from './contexts/DataContext';
 import { AuthScreen } from './components/AuthScreen';
 import { VerifyEmailGate } from './components/VerifyEmailGate';
 import { Sidebar } from './components/Sidebar';
+import { SeasonalBackdrop } from './components/SeasonalBackdrop';
 import { DashboardPage } from './pages/DashboardPage';
 import { CompanionPage } from './pages/CompanionPage';
 import { JournalPage } from './pages/JournalPage';
@@ -31,15 +32,23 @@ function AppShell() {
   // Cross-page navigation payloads
   const [journalDate, setJournalDate] = useState<string | undefined>();
   const [journalId, setJournalId] = useState<string | undefined>();
+  const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [companionPrompt, setCompanionPrompt] = useState<string | undefined>();
   const [memoriesMonth, setMemoriesMonth] = useState<string | undefined>();
 
   const navigate = (
     target: NavSection,
-    payload?: { openJournalDate?: string; openJournalId?: string; prompt?: string; monthKey?: string }
+    payload?: {
+      openJournalDate?: string;
+      openJournalId?: string;
+      openConversationId?: string;
+      prompt?: string;
+      monthKey?: string;
+    }
   ) => {
     if (payload?.openJournalDate) setJournalDate(payload.openJournalDate);
     if (payload?.openJournalId) setJournalId(payload.openJournalId);
+    if (payload?.openConversationId !== undefined) setActiveConvId(payload.openConversationId);
     if (payload?.prompt) setCompanionPrompt(payload.prompt);
     if (payload?.monthKey) setMemoriesMonth(payload.monthKey);
     setSection(target);
@@ -64,15 +73,28 @@ function AppShell() {
   }
 
   return (
-    <div className="min-h-screen flex bg-[#FAF9F6] dark:bg-[#0F1110] text-[#1C1917] dark:text-[#F3F2EE]">
+    <div className="relative min-h-screen flex bg-[#FAF9F6] dark:bg-[#0F1110] text-[#1C1917] dark:text-[#F3F2EE]">
+      <SeasonalBackdrop />
       <Sidebar
         active={section}
+        activeConversationId={activeConvId || undefined}
         onNavigate={(next) => navigate(next)}
+        onOpenConversation={(cid) => {
+          setActiveConvId(cid);
+          setSection('companion');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+        onNewChat={() => {
+          setActiveConvId(null);
+          setSection('companion');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+        onOpenJournal={(id) => navigate('journal', { openJournalId: id })}
         mobileOpen={mobileOpen}
         onCloseMobile={() => setMobileOpen(false)}
       />
 
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="relative z-10 flex-1 flex flex-col min-w-0">
         {/* Compact mobile top header */}
         <header className="lg:hidden sticky top-0 z-30 h-14 flex items-center justify-between px-4 border-b border-[#E6E2DA] dark:border-[#2A302C] bg-[#FAF9F6]/95 dark:bg-[#0F1110]/95 backdrop-blur-sm">
           <button
@@ -115,6 +137,9 @@ function AppShell() {
                   initialPrompt={companionPrompt}
                   onConsumePrompt={() => setCompanionPrompt(undefined)}
                   onOpenJournal={(id) => navigate('journal', { openJournalId: id })}
+                  onOpenMemories={() => navigate('memories')}
+                  externalConvId={activeConvId}
+                  onSelectConvId={setActiveConvId}
                 />
               )}
               {section === 'journal' && (
@@ -125,10 +150,14 @@ function AppShell() {
                     setJournalDate(undefined);
                     setJournalId(undefined);
                   }}
+                  onOpenConversation={(cid) => navigate('companion', { openConversationId: cid })}
                 />
               )}
               {section === 'video-diary' && (
-                <VideoDiaryPage onOpenJournal={(id) => navigate('journal', { openJournalId: id })} />
+                <VideoDiaryPage
+                  onOpenJournal={(id) => navigate('journal', { openJournalId: id })}
+                  onOpenMemories={(monthKey) => navigate('memories', { monthKey })}
+                />
               )}
               {section === 'gallery' && (
                 <GalleryPage onOpenMemories={(monthKey) => navigate('memories', { monthKey })} />
@@ -138,6 +167,9 @@ function AppShell() {
                 <MemoriesPage
                   initialMonth={memoriesMonth}
                   onConsumeInitialMonth={() => setMemoriesMonth(undefined)}
+                  onOpenJournal={(id) => navigate('journal', { openJournalId: id })}
+                  onOpenConversation={(cid) => navigate('companion', { openConversationId: cid })}
+                  onOpenVideoDiary={() => navigate('video-diary')}
                 />
               )}
               {section === 'insights' && <InsightsPage />}

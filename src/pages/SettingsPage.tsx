@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Download, Trash2, Save, Plus } from 'lucide-react';
+import { Download, Trash2, Save, Plus, Palette, Sparkles, RotateCcw } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
 import { useToast } from '../contexts/ToastContext';
@@ -12,19 +12,25 @@ import {
   TTS_VOICES,
   WRITING_STYLES,
 } from '../lib/constants';
+import { ACCENT_PRESETS, computeResolvedTokens, SEASON_CONFIGS } from '../lib/theme';
 import { getSavedVoiceConsent, setLocalVoiceConsent } from '../components/VoiceInputButton';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import type {
+  BgTintType,
+  FontStyleType,
   MemoryCategory,
+  MemoryFrequencyType,
   PersonalityType,
   ResponseLengthType,
+  SeasonMode,
+  SeasonType,
   TtsVoice,
   VoiceAccessConsent,
   WritingStyleType,
 } from '../types';
 
 export function SettingsPage() {
-  const { user, profile, settings, saveProfile, saveSettings, deleteAccount } = useAuth();
+  const { user, profile, settings, saveProfile, saveSettings, previewTheme, deleteAccount } = useAuth();
   const { memories, refreshMemories } = useData();
   const { showToast } = useToast();
 
@@ -37,6 +43,17 @@ export function SettingsPage() {
   // Preferences form
   const [appName, setAppName] = useState(settings.appName || 'Solis');
   const [theme, setTheme] = useState(settings.theme);
+  const [seasonMode, setSeasonMode] = useState<SeasonMode>(settings.seasonMode || 'auto');
+  const [manualSeason, setManualSeason] = useState<SeasonType>(settings.manualSeason || 'spring');
+  const [hemisphere, setHemisphere] = useState<'north' | 'south'>(settings.hemisphere || 'north');
+  const [accentColor, setAccentColor] = useState(settings.accentColor || '');
+  const [bgTint, setBgTint] = useState<BgTintType>(settings.bgTint || 'default');
+  const [fontStyle, setFontStyle] = useState<FontStyleType>(settings.fontStyle || 'serif');
+  const [autoMemorySuggestions, setAutoMemorySuggestions] = useState(settings.autoMemorySuggestions !== false);
+  const [autoRecapGeneration, setAutoRecapGeneration] = useState(settings.autoRecapGeneration !== false);
+  const [askBeforeSavingMemory, setAskBeforeSavingMemory] = useState(settings.askBeforeSavingMemory !== false);
+  const [memoryFrequency, setMemoryFrequency] = useState<MemoryFrequencyType>(settings.memoryFrequency || 'weekly');
+
   const [personality, setPersonality] = useState<PersonalityType>(settings.personality);
   const [writingStyle, setWritingStyle] = useState<WritingStyleType>(settings.writingStyle);
   const [responseLength, setResponseLength] = useState<ResponseLengthType>(settings.responseLength || 'balanced');
@@ -51,6 +68,24 @@ export function SettingsPage() {
   const [journalContextEnabled, setJournalContextEnabled] = useState(settings.journalContextEnabled);
   const [notificationsEnabled, setNotificationsEnabled] = useState(settings.notificationsEnabled);
   const [savingPrefs, setSavingPrefs] = useState(false);
+
+  const liveDraftTheme = {
+    theme,
+    seasonMode,
+    manualSeason,
+    hemisphere,
+    accentColor,
+    bgTint,
+    fontStyle,
+  };
+  const prefersDark =
+    typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const previewIsDark = theme === 'dark' || (theme === 'system' && prefersDark);
+  const previewTokens = computeResolvedTokens(liveDraftTheme, previewIsDark);
+
+  const triggerLivePreview = (patch: Partial<typeof liveDraftTheme>) => {
+    previewTheme({ ...liveDraftTheme, ...patch });
+  };
 
   // Memory add/edit
   const [newMemCat, setNewMemCat] = useState<MemoryCategory>('preference');
@@ -84,6 +119,16 @@ export function SettingsPage() {
       await saveSettings({
         appName: appName.trim() || 'Solis',
         theme,
+        seasonMode,
+        manualSeason,
+        hemisphere,
+        accentColor,
+        bgTint,
+        fontStyle,
+        autoMemorySuggestions,
+        autoRecapGeneration,
+        askBeforeSavingMemory,
+        memoryFrequency,
         personality,
         writingStyle,
         responseLength,
@@ -96,7 +141,7 @@ export function SettingsPage() {
         journalContextEnabled,
         notificationsEnabled,
       });
-      showToast('Preferences saved.', 'success');
+      showToast('Preferences & theme saved.', 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not save preferences.', 'error');
     } finally {
@@ -216,10 +261,14 @@ export function SettingsPage() {
             />
           </div>
           <div>
-            <label className="text-xs text-[#6E6A63] block mb-1">Theme</label>
+            <label className="text-xs text-[#6E6A63] block mb-1">Color mode</label>
             <select
               value={theme}
-              onChange={(e) => setTheme(e.target.value as 'light' | 'dark' | 'system')}
+              onChange={(e) => {
+                const v = e.target.value as 'light' | 'dark' | 'system';
+                setTheme(v);
+                triggerLivePreview({ theme: v });
+              }}
               className="w-full px-3.5 py-2.5 rounded-xl border border-[#E6E2DA] dark:border-[#2A302C] bg-[#FAF9F6] dark:bg-[#121513] text-sm"
             >
               <option value="light">Light</option>
@@ -365,6 +414,279 @@ export function SettingsPage() {
             />
             <span>Enable reminder notification preferences</span>
           </label>
+        </div>
+
+        {/* Complete Seasonal & Theme Studio */}
+        <div className="pt-5 border-t border-[#E6E2DA] dark:border-[#2A302C] space-y-4">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <h3 className="font-serif-display text-lg font-medium flex items-center gap-2">
+              <Palette className="w-4 h-4 text-[#2F5D50] dark:text-[#6BA894]" />
+              Seasonal Theme &amp; Personalization
+            </h3>
+            <button
+              type="button"
+              onClick={() => {
+                setSeasonMode('auto');
+                setHemisphere('north');
+                setAccentColor('');
+                setBgTint('default');
+                setFontStyle('serif');
+                triggerLivePreview({
+                  seasonMode: 'auto',
+                  hemisphere: 'north',
+                  accentColor: '',
+                  bgTint: 'default',
+                  fontStyle: 'serif',
+                });
+              }}
+              className="inline-flex items-center gap-1 text-xs text-[#6E6A63] hover:text-[#2F5D50]"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Reset to saved auto
+            </button>
+          </div>
+
+          {/* Live Preview Card */}
+          <div
+            className="p-4 rounded-xl border transition-all"
+            style={{
+              backgroundColor: previewTokens.bg,
+              borderColor: previewTokens.border,
+              color: previewTokens.ink,
+            }}
+          >
+            <div
+              className="rounded-lg p-3.5 border flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              style={{
+                backgroundColor: previewTokens.surface,
+                borderColor: previewTokens.border,
+              }}
+            >
+              <div>
+                <p className="text-[11px] uppercase tracking-wide" style={{ color: previewTokens.muted }}>
+                  Live preview · {previewTokens.activeSeason ? SEASON_CONFIGS[previewTokens.activeSeason].label : 'Classic'}
+                </p>
+                <p
+                  className="text-base font-medium mt-0.5"
+                  style={{
+                    fontFamily:
+                      fontStyle === 'sans'
+                        ? "'Inter', sans-serif"
+                        : fontStyle === 'editorial'
+                          ? "'Fraunces', Georgia, serif"
+                          : "'Newsreader', Georgia, serif",
+                  }}
+                >
+                  A calm page for today’s reflection
+                </p>
+              </div>
+              <span
+                className="px-3 py-1.5 rounded-lg text-xs font-medium shrink-0 self-start sm:self-center"
+                style={{
+                  backgroundColor: previewTokens.accent,
+                  color: previewTokens.accentInk,
+                }}
+              >
+                Sample button
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="text-xs text-[#6E6A63] block mb-1">Seasonal theme mode</label>
+              <select
+                value={seasonMode}
+                onChange={(e) => {
+                  const v = e.target.value as SeasonMode;
+                  setSeasonMode(v);
+                  triggerLivePreview({ seasonMode: v });
+                }}
+                className="w-full px-3 py-2 rounded-xl border border-[#E6E2DA] dark:border-[#2A302C] bg-[#FAF9F6] dark:bg-[#121513] text-sm"
+              >
+                <option value="auto">Auto (current season)</option>
+                <option value="manual">Manual season</option>
+                <option value="off">Off (classic Solis)</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-xs text-[#6E6A63] block mb-1">Hemisphere</label>
+              <select
+                value={hemisphere}
+                onChange={(e) => {
+                  const v = e.target.value as 'north' | 'south';
+                  setHemisphere(v);
+                  triggerLivePreview({ hemisphere: v });
+                }}
+                className="w-full px-3 py-2 rounded-xl border border-[#E6E2DA] dark:border-[#2A302C] bg-[#FAF9F6] dark:bg-[#121513] text-sm"
+              >
+                <option value="north">Northern Hemisphere</option>
+                <option value="south">Southern Hemisphere</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-xs text-[#6E6A63] block mb-1">Typography</label>
+              <select
+                value={fontStyle}
+                onChange={(e) => {
+                  const v = e.target.value as FontStyleType;
+                  setFontStyle(v);
+                  triggerLivePreview({ fontStyle: v });
+                }}
+                className="w-full px-3 py-2 rounded-xl border border-[#E6E2DA] dark:border-[#2A302C] bg-[#FAF9F6] dark:bg-[#121513] text-sm"
+              >
+                <option value="serif">Warm Serif</option>
+                <option value="sans">Clean Sans</option>
+                <option value="editorial">Editorial</option>
+              </select>
+            </div>
+          </div>
+
+          {seasonMode === 'manual' && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {(['winter', 'spring', 'summer', 'autumn'] as SeasonType[]).map((s) => {
+                const cfg = SEASON_CONFIGS[s];
+                const active = manualSeason === s;
+                return (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => {
+                      setManualSeason(s);
+                      triggerLivePreview({ seasonMode: 'manual', manualSeason: s });
+                    }}
+                    className={`p-3 rounded-xl border text-left transition-all ${
+                      active ? 'border-[#2F5D50] ring-2 ring-[#2F5D50]/20' : 'border-[#E6E2DA] dark:border-[#2A302C]'
+                    }`}
+                  >
+                    <div className="flex gap-1 mb-2">
+                      {cfg.swatches.map((hex) => (
+                        <span key={hex} className="w-4 h-4 rounded-full border border-black/10" style={{ backgroundColor: hex }} />
+                      ))}
+                    </div>
+                    <p className="text-xs font-medium">{cfg.label}</p>
+                    <p className="text-[10px] text-[#6E6A63] mt-0.5 line-clamp-1">{cfg.tagline}</p>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="text-xs text-[#6E6A63] block mb-1.5">Custom accent color</label>
+              <div className="flex flex-wrap items-center gap-2">
+                {ACCENT_PRESETS.map((p) => (
+                  <button
+                    key={p.hex}
+                    type="button"
+                    title={p.label}
+                    onClick={() => {
+                      setAccentColor(p.hex);
+                      triggerLivePreview({ accentColor: p.hex });
+                    }}
+                    className={`w-7 h-7 rounded-full border-2 transition-transform ${
+                      accentColor === p.hex ? 'border-[#1C1917] dark:border-white scale-110' : 'border-transparent'
+                    }`}
+                    style={{ backgroundColor: p.hex }}
+                  />
+                ))}
+                <input
+                  type="color"
+                  aria-label="Pick custom accent color"
+                  value={accentColor || previewTokens.accent}
+                  onChange={(e) => {
+                    setAccentColor(e.target.value);
+                    triggerLivePreview({ accentColor: e.target.value });
+                  }}
+                  className="w-7 h-7 rounded cursor-pointer border-0 bg-transparent"
+                />
+                {accentColor && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccentColor('');
+                      triggerLivePreview({ accentColor: '' });
+                    }}
+                    className="text-[11px] text-[#6E6A63] underline"
+                  >
+                    Use season
+                  </button>
+                )}
+              </div>
+            </div>
+            <div>
+              <label className="text-xs text-[#6E6A63] block mb-1.5">Background tone</label>
+              <div className="grid grid-cols-4 gap-1.5">
+                {(['default', 'paper', 'soft', 'crisp'] as BgTintType[]).map((bt) => (
+                  <button
+                    key={bt}
+                    type="button"
+                    onClick={() => {
+                      setBgTint(bt);
+                      triggerLivePreview({ bgTint: bt });
+                    }}
+                    className={`px-2 py-1.5 rounded-lg border text-xs capitalize ${
+                      bgTint === bt
+                        ? 'border-[#2F5D50] bg-[#E6EFEC] dark:bg-[#1C2E28] font-medium'
+                        : 'border-[#E6E2DA] dark:border-[#2A302C]'
+                    }`}
+                  >
+                    {bt}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* AI Memories & Recaps Controls */}
+        <div className="pt-5 border-t border-[#E6E2DA] dark:border-[#2A302C] space-y-3 text-sm">
+          <h3 className="font-serif-display text-lg font-medium flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-[#2F5D50] dark:text-[#6BA894]" />
+            AI Memories &amp; Recaps
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="flex items-center gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoMemorySuggestions}
+                onChange={(e) => setAutoMemorySuggestions(e.target.checked)}
+                className="accent-[#2F5D50]"
+              />
+              <span>Proactively suggest meaningful memories</span>
+            </label>
+            <label className="flex items-center gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoRecapGeneration}
+                onChange={(e) => setAutoRecapGeneration(e.target.checked)}
+                className="accent-[#2F5D50]"
+              />
+              <span>Offer periodic AI recaps</span>
+            </label>
+            <label className="flex items-center gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={askBeforeSavingMemory}
+                onChange={(e) => setAskBeforeSavingMemory(e.target.checked)}
+                className="accent-[#2F5D50]"
+              />
+              <span>Ask before saving AI-suggested memories</span>
+            </label>
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-[#6E6A63]">Recap cadence:</span>
+              <select
+                value={memoryFrequency}
+                onChange={(e) => setMemoryFrequency(e.target.value as MemoryFrequencyType)}
+                className="px-2.5 py-1.5 rounded-lg border border-[#E6E2DA] dark:border-[#2A302C] bg-[#FAF9F6] dark:bg-[#121513] text-xs"
+              >
+                <option value="daily">Daily</option>
+                <option value="weekly">Weekly</option>
+                <option value="monthly">Monthly</option>
+              </select>
+            </div>
+          </div>
         </div>
 
         <div className="flex justify-end">

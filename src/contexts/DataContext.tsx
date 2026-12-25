@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { useAuth } from './AuthContext';
 import {
+  listCollections,
   listConversations,
   listEvents,
   listGoals,
@@ -18,6 +19,7 @@ import type {
   JournalEntry,
   LifeEvent,
   MediaItem,
+  MemoryCollection,
   MemoryItem,
   MoodRecord,
   RecapItem,
@@ -36,6 +38,7 @@ interface DataContextValue {
   goals: GoalItem[];
   recaps: RecapItem[];
   events: LifeEvent[];
+  collections: MemoryCollection[];
   refreshAll: () => Promise<void>;
   refreshJournals: () => Promise<void>;
   refreshConversations: () => Promise<void>;
@@ -46,6 +49,7 @@ interface DataContextValue {
   refreshGoals: () => Promise<void>;
   refreshRecaps: () => Promise<void>;
   refreshEvents: () => Promise<void>;
+  refreshCollections: () => Promise<void>;
 }
 
 const DataContext = createContext<DataContextValue | null>(null);
@@ -65,6 +69,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const [goals, setGoals] = useState<GoalItem[]>([]);
   const [recaps, setRecaps] = useState<RecapItem[]>([]);
   const [events, setEvents] = useState<LifeEvent[]>([]);
+  const [collections, setCollections] = useState<MemoryCollection[]>([]);
 
   const clear = useCallback(() => {
     setJournals([]);
@@ -76,6 +81,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     setGoals([]);
     setRecaps([]);
     setEvents([]);
+    setCollections([]);
     setError(null);
   }, []);
 
@@ -124,6 +130,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     setEvents(await listEvents(uid));
   }, [uid, emailVerified]);
 
+  const refreshCollections = useCallback(async () => {
+    if (!uid || !emailVerified) return;
+    setCollections(await listCollections(uid));
+  }, [uid, emailVerified]);
+
   const refreshAll = useCallback(async () => {
     if (!uid || !emailVerified) return;
     setLoading(true);
@@ -139,8 +150,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         listGoals(uid),
         listRecaps(uid),
         listEvents(uid),
+        listCollections(uid),
       ]);
-      const [j, c, m, mo, med, rem, g, rec, ev] = results;
+      const [j, c, m, mo, med, rem, g, rec, ev, col] = results;
       if (j.status === 'fulfilled') setJournals(j.value);
       if (c.status === 'fulfilled') setConversations(c.value);
       if (m.status === 'fulfilled') setMemories(m.value);
@@ -150,6 +162,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       if (g.status === 'fulfilled') setGoals(g.value);
       if (rec.status === 'fulfilled') setRecaps(rec.value);
       if (ev.status === 'fulfilled') setEvents(ev.value);
+      if (col.status === 'fulfilled') setCollections(col.value);
 
       const failures = results
         .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
@@ -185,6 +198,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         goals,
         recaps,
         events,
+        collections,
         refreshAll,
         refreshJournals,
         refreshConversations,
@@ -195,6 +209,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         refreshGoals,
         refreshRecaps,
         refreshEvents,
+        refreshCollections,
       }}
     >
       {children}

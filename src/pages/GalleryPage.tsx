@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Upload, Star, Trash2, X, Loader2, Film, Mic, Image as ImageIcon, AlertCircle, Sparkles } from 'lucide-react';
+import { Upload, Star, Trash2, X, Loader2, Film, Mic, Image as ImageIcon, AlertCircle, Sparkles, Bookmark } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
 import { useToast } from '../contexts/ToastContext';
@@ -77,14 +77,16 @@ export function GalleryPage({ onOpenMemories }: GalleryPageProps) {
     };
   }, [user]);
 
+  const galleryItems = useMemo(() => media.filter((m) => m.inGallery !== false), [media]);
+
   const months = useMemo(() => {
     const set = new Set<string>();
-    media.forEach((m) => set.add(m.monthKey));
+    galleryItems.forEach((m) => set.add(m.monthKey));
     return Array.from(set).sort().reverse();
-  }, [media]);
+  }, [galleryItems]);
 
   const filtered = useMemo(() => {
-    return media.filter((m) => {
+    return galleryItems.filter((m) => {
       if (typeFilter === 'photo' && m.type !== 'photo') return false;
       if (typeFilter === 'video' && m.type !== 'video') return false;
       if (typeFilter === 'audio' && m.type !== 'audio') return false;
@@ -92,7 +94,7 @@ export function GalleryPage({ onOpenMemories }: GalleryPageProps) {
       if (monthFilter && m.monthKey !== monthFilter) return false;
       return true;
     });
-  }, [media, typeFilter, monthFilter]);
+  }, [galleryItems, typeFilter, monthFilter]);
 
   const groupedByMonth = useMemo(() => {
     const map = new Map<string, MediaItem[]>();
@@ -298,7 +300,7 @@ export function GalleryPage({ onOpenMemories }: GalleryPageProps) {
         <div>
           <h1 className="font-serif-display text-3xl font-normal">Media gallery</h1>
           <p className="text-sm text-[#6E6A63] dark:text-[#9EA39C] mt-1">
-            {media.length} saved memories · includes all uploads from chat, journals, video diary &amp; imports
+            {galleryItems.length} saved memories · includes all uploads from chat, journals, video diary &amp; imports
           </p>
         </div>
 
@@ -505,6 +507,29 @@ export function GalleryPage({ onOpenMemories }: GalleryPageProps) {
                             onClick={async () => {
                               if (!user) return;
                               try {
+                                const nextMem = !item.isMemory;
+                                await updateMediaItemFields(user.uid, item.id, { isMemory: nextMem });
+                                await refreshMedia();
+                                showToast(nextMem ? 'Saved to Memories.' : 'Removed from Memories.', 'success');
+                              } catch (err) {
+                                showToast(getUserFriendlyError(err), 'error');
+                              }
+                            }}
+                            aria-label="Save to Memories"
+                            title={item.isMemory ? 'In Memories' : 'Save to Memories'}
+                            className="p-1 rounded hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421]"
+                          >
+                            <Bookmark
+                              className={`w-3.5 h-3.5 ${
+                                item.isMemory ? 'fill-[#2F5D50] text-[#2F5D50] dark:fill-[#6BA894] dark:text-[#6BA894]' : 'text-[#6E6A63]'
+                              }`}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!user) return;
+                              try {
                                 await updateMediaItemFields(user.uid, item.id, { isFavorite: !item.isFavorite });
                                 await refreshMedia();
                               } catch (err) {
@@ -578,13 +603,32 @@ export function GalleryPage({ onOpenMemories }: GalleryPageProps) {
                 Preview unavailable. Original file is not stored in Cloudinary yet.
               </div>
             )}
-            <div className="flex items-center justify-between text-white/90 text-sm px-1">
+            <div className="flex items-center justify-between gap-3 text-white/90 text-sm px-1">
               <div>
                 <p className="font-medium">{lightbox.title}</p>
                 <p className="text-xs text-white/65 font-mono tabular-nums">
                   {lightbox.date} · {formatBytes(lightbox.sizeBytes)}
                 </p>
               </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!user) return;
+                  try {
+                    const nextMem = !lightbox.isMemory;
+                    await updateMediaItemFields(user.uid, lightbox.id, { isMemory: nextMem });
+                    setLightbox({ ...lightbox, isMemory: nextMem });
+                    await refreshMedia();
+                    showToast(nextMem ? 'Saved to Memories.' : 'Removed from Memories.', 'success');
+                  } catch (err) {
+                    showToast(getUserFriendlyError(err), 'error');
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-medium"
+              >
+                <Bookmark className={`w-3.5 h-3.5 ${lightbox.isMemory ? 'fill-current' : ''}`} />
+                {lightbox.isMemory ? 'In Memories' : 'Save to Memories'}
+              </button>
             </div>
           </div>
         </div>
@@ -592,9 +636,9 @@ export function GalleryPage({ onOpenMemories }: GalleryPageProps) {
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        title="Delete media?"
-        description="This permanently removes this item from your gallery."
-        confirmLabel="Delete"
+        title="Delete media permanently?"
+        description="This permanently removes the file from Cloudinary and clears references to it in your Gallery, Memories, and linked Journals."
+        confirmLabel="Delete permanently"
         destructive
         onConfirm={handleDelete}
         onCancel={() => setDeleteTarget(null)}

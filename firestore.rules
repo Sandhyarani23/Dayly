@@ -63,6 +63,16 @@ service cloud.firestore {
         && data.notificationsEnabled is bool
         && data.memoryEnabled is bool
         && data.journalContextEnabled is bool
+        && (!('seasonMode' in data) || data.seasonMode in ['auto', 'manual', 'off'])
+        && (!('manualSeason' in data) || data.manualSeason in ['winter', 'spring', 'summer', 'autumn'])
+        && (!('hemisphere' in data) || data.hemisphere in ['north', 'south'])
+        && (!('accentColor' in data) || (data.accentColor is string && data.accentColor.size() <= 20))
+        && (!('bgTint' in data) || data.bgTint in ['default', 'paper', 'soft', 'crisp'])
+        && (!('fontStyle' in data) || data.fontStyle in ['serif', 'sans', 'editorial'])
+        && (!('autoMemorySuggestions' in data) || data.autoMemorySuggestions is bool)
+        && (!('autoRecapGeneration' in data) || data.autoRecapGeneration is bool)
+        && (!('askBeforeSavingMemory' in data) || data.askBeforeSavingMemory is bool)
+        && (!('memoryFrequency' in data) || data.memoryFrequency in ['daily', 'weekly', 'monthly'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -80,9 +90,21 @@ service cloud.firestore {
         && (!('sourceConversationId' in data) || (data.sourceConversationId is string && data.sourceConversationId.size() <= 128))
         && data.isDraft is bool
         && data.isFavorite is bool
+        && (!('isMemory' in data) || data.isMemory is bool)
         && (!('wordCount' in data) || (data.wordCount is int && data.wordCount >= 0 && data.wordCount <= 50000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidJournalRevision(data, userId) {
+      return data.ownerId is string && data.ownerId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.content is string && data.content.size() <= 50000
+        && (!('summary' in data) || (data.summary is string && data.summary.size() <= 800))
+        && isValidMood(data.mood)
+        && (!('moodIntensity' in data) || (data.moodIntensity is int && data.moodIntensity >= 1 && data.moodIntensity <= 10))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 300))
+        && data.createdAt is timestamp;
     }
 
     function isValidConversation(data, userId) {
@@ -90,6 +112,12 @@ service cloud.firestore {
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
         && data.lastMessagePreview is string && data.lastMessagePreview.size() <= 300
         && data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 50000
+        && (!('pinned' in data) || data.pinned is bool)
+        && (!('archived' in data) || data.archived is bool)
+        && (!('isMemory' in data) || data.isMemory is bool)
+        && (!('journalId' in data) || (data.journalId is string && data.journalId.size() <= 128))
+        && (!('dateKey' in data) || (data.dateKey is string && data.dateKey.size() <= 10))
+        && (!('chatThemeJson' in data) || (data.chatThemeJson is string && data.chatThemeJson.size() <= 3500))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -114,6 +142,11 @@ service cloud.firestore {
         && data.content is string && data.content.size() >= 1 && data.content.size() <= 600
         && data.approved is bool
         && data.source in ['manual', 'ai_suggested']
+        && (!('sourceType' in data) || data.sourceType in ['chat', 'journal', 'video', 'photo', 'manual', 'ai'])
+        && (!('sourceId' in data) || (data.sourceId is string && data.sourceId.size() <= 128))
+        && (!('date' in data) || (data.date is string && data.date.size() <= 10))
+        && (!('collectionName' in data) || (data.collectionName is string && data.collectionName.size() <= 80))
+        && (!('isFavorite' in data) || data.isFavorite is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -158,6 +191,9 @@ service cloud.firestore {
         && data.processingStatus in ['none', 'processing', 'completed', 'error']
         && (!('processingError' in data) || (data.processingError is string && data.processingError.size() <= 500))
         && (!('journalId' in data) || (data.journalId is string && data.journalId.size() <= 128))
+        && (!('isMemory' in data) || data.isMemory is bool)
+        && (!('inGallery' in data) || data.inGallery is bool)
+        && (!('collectionName' in data) || (data.collectionName is string && data.collectionName.size() <= 80))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -188,7 +224,7 @@ service cloud.firestore {
 
     function isValidRecap(data, userId) {
       return data.ownerId is string && data.ownerId == userId
-        && data.periodType in ['weekly', 'monthly']
+        && data.periodType in ['daily', 'weekly', 'monthly', 'yearly']
         && data.periodKey is string && data.periodKey.size() >= 4 && data.periodKey.size() <= 16
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
         && data.story is string && data.story.size() <= 20000
@@ -198,6 +234,7 @@ service cloud.firestore {
         && (!('moodSummary' in data) || (data.moodSummary is string && data.moodSummary.size() <= 1200))
         && (!('reflectionPrompt' in data) || (data.reflectionPrompt is string && data.reflectionPrompt.size() <= 600))
         && (!('mediaIds' in data) || isBoundedStringList(data.mediaIds, 30))
+        && (!('isFavorite' in data) || data.isFavorite is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -208,6 +245,18 @@ service cloud.firestore {
         && isValidDateString(data.date)
         && (!('description' in data) || (data.description is string && data.description.size() <= 1200))
         && data.isImportant is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCollection(data, userId) {
+      return data.ownerId is string && data.ownerId == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && (!('description' in data) || (data.description is string && data.description.size() <= 400))
+        && (!('journalIds' in data) || isBoundedStringList(data.journalIds, 60))
+        && (!('conversationIds' in data) || isBoundedStringList(data.conversationIds, 60))
+        && (!('mediaIds' in data) || isBoundedStringList(data.mediaIds, 80))
+        && (!('memoryIds' in data) || isBoundedStringList(data.memoryIds, 80))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -240,7 +289,7 @@ service cloud.firestore {
           && isValidId(userId) && isValidId(settingId)
           && isValidSettings(incoming(), userId)
           && incoming().keys().hasAll(['ownerId', 'appName', 'theme', 'personality', 'writingStyle', 'language', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'createdAt', 'updatedAt'])
-          && incoming().keys().hasOnly(['ownerId', 'appName', 'theme', 'personality', 'writingStyle', 'responseLength', 'customInstructions', 'language', 'ttsVoice', 'voiceAccessConsent', 'autoSpeakReplies', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'appName', 'theme', 'personality', 'writingStyle', 'responseLength', 'customInstructions', 'language', 'ttsVoice', 'voiceAccessConsent', 'autoSpeakReplies', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'seasonMode', 'manualSeason', 'hemisphere', 'accentColor', 'bgTint', 'fontStyle', 'autoMemorySuggestions', 'autoRecapGeneration', 'askBeforeSavingMemory', 'memoryFrequency', 'createdAt', 'updatedAt'])
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerifiedOwner(userId)
@@ -249,7 +298,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['appName', 'theme', 'personality', 'writingStyle', 'responseLength', 'customInstructions', 'language', 'ttsVoice', 'voiceAccessConsent', 'autoSpeakReplies', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['appName', 'theme', 'personality', 'writingStyle', 'responseLength', 'customInstructions', 'language', 'ttsVoice', 'voiceAccessConsent', 'autoSpeakReplies', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'seasonMode', 'manualSeason', 'hemisphere', 'accentColor', 'bgTint', 'fontStyle', 'autoMemorySuggestions', 'autoRecapGeneration', 'askBeforeSavingMemory', 'memoryFrequency', 'updatedAt']);
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(settingId);
       }
 
@@ -261,7 +310,7 @@ service cloud.firestore {
           && isValidId(userId) && isValidId(journalId)
           && isValidJournal(incoming(), userId)
           && incoming().keys().hasAll(['ownerId', 'title', 'content', 'date', 'mood', 'isDraft', 'isFavorite', 'createdAt', 'updatedAt'])
-          && incoming().keys().hasOnly(['ownerId', 'title', 'content', 'summary', 'date', 'mood', 'moodIntensity', 'tags', 'mediaIds', 'sourceConversationId', 'isDraft', 'isFavorite', 'wordCount', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'title', 'content', 'summary', 'date', 'mood', 'moodIntensity', 'tags', 'mediaIds', 'sourceConversationId', 'isDraft', 'isFavorite', 'isMemory', 'wordCount', 'createdAt', 'updatedAt'])
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerifiedOwner(userId)
@@ -270,8 +319,22 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'summary', 'date', 'mood', 'moodIntensity', 'tags', 'mediaIds', 'sourceConversationId', 'isDraft', 'isFavorite', 'wordCount', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'summary', 'date', 'mood', 'moodIntensity', 'tags', 'mediaIds', 'sourceConversationId', 'isDraft', 'isFavorite', 'isMemory', 'wordCount', 'updatedAt']);
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(journalId);
+
+        match /revisions/{revisionId} {
+          allow get: if isValidId(userId) && isValidId(journalId) && isValidId(revisionId) && isVerifiedOwner(userId);
+          allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId) && isValidId(journalId) && isValidId(revisionId)
+            && isValidJournalRevision(incoming(), userId)
+            && exists(/databases/$(database)/documents/users/$(userId)/journals/$(journalId))
+            && incoming().keys().hasAll(['ownerId', 'title', 'content', 'mood', 'createdAt'])
+            && incoming().keys().hasOnly(['ownerId', 'title', 'content', 'summary', 'mood', 'moodIntensity', 'note', 'createdAt'])
+            && incoming().createdAt == request.time;
+          allow update: if false;
+          allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(journalId) && isValidId(revisionId);
+        }
       }
 
       // ---------- Conversations & Messages ----------
@@ -282,7 +345,7 @@ service cloud.firestore {
           && isValidId(userId) && isValidId(conversationId)
           && isValidConversation(incoming(), userId)
           && incoming().keys().hasAll(['ownerId', 'title', 'lastMessagePreview', 'messageCount', 'createdAt', 'updatedAt'])
-          && incoming().keys().hasOnly(['ownerId', 'title', 'lastMessagePreview', 'messageCount', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'title', 'lastMessagePreview', 'messageCount', 'pinned', 'archived', 'isMemory', 'journalId', 'dateKey', 'chatThemeJson', 'createdAt', 'updatedAt'])
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerifiedOwner(userId)
@@ -291,7 +354,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'lastMessagePreview', 'messageCount', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'lastMessagePreview', 'messageCount', 'pinned', 'archived', 'isMemory', 'journalId', 'dateKey', 'chatThemeJson', 'updatedAt']);
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(conversationId);
 
         match /messages/{messageId} {
@@ -325,7 +388,7 @@ service cloud.firestore {
           && isValidId(userId) && isValidId(memoryId)
           && isValidMemory(incoming(), userId)
           && incoming().keys().hasAll(['ownerId', 'category', 'content', 'approved', 'source', 'createdAt', 'updatedAt'])
-          && incoming().keys().hasOnly(['ownerId', 'category', 'content', 'approved', 'source', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'category', 'content', 'approved', 'source', 'sourceType', 'sourceId', 'date', 'collectionName', 'isFavorite', 'createdAt', 'updatedAt'])
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerifiedOwner(userId)
@@ -334,7 +397,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'content', 'approved', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'content', 'approved', 'sourceType', 'sourceId', 'date', 'collectionName', 'isFavorite', 'updatedAt']);
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(memoryId);
       }
 
@@ -367,7 +430,7 @@ service cloud.firestore {
           && isValidId(userId) && isValidId(mediaId)
           && isValidMediaItem(incoming(), userId)
           && incoming().keys().hasAll(['ownerId', 'type', 'title', 'mimeType', 'sizeBytes', 'date', 'monthKey', 'year', 'isFavorite', 'processingStatus', 'createdAt', 'updatedAt'])
-          && incoming().keys().hasOnly(['ownerId', 'type', 'title', 'description', 'mimeType', 'sizeBytes', 'storageUrl', 'storagePath', 'storageProvider', 'cloudinaryAssetId', 'cloudinaryPublicId', 'cloudinaryResourceType', 'cloudinaryFormat', 'date', 'monthKey', 'year', 'isFavorite', 'durationSeconds', 'transcript', 'aiSummary', 'aiEvents', 'aiThemes', 'aiSuggestedMood', 'aiSuggestedTags', 'aiDraft', 'processingStatus', 'processingError', 'journalId', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'type', 'title', 'description', 'mimeType', 'sizeBytes', 'storageUrl', 'storagePath', 'storageProvider', 'cloudinaryAssetId', 'cloudinaryPublicId', 'cloudinaryResourceType', 'cloudinaryFormat', 'date', 'monthKey', 'year', 'isFavorite', 'durationSeconds', 'transcript', 'aiSummary', 'aiEvents', 'aiThemes', 'aiSuggestedMood', 'aiSuggestedTags', 'aiDraft', 'processingStatus', 'processingError', 'journalId', 'isMemory', 'inGallery', 'collectionName', 'createdAt', 'updatedAt'])
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerifiedOwner(userId)
@@ -377,7 +440,7 @@ service cloud.firestore {
           && incoming().type == existing().type
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'storageUrl', 'storagePath', 'storageProvider', 'cloudinaryAssetId', 'cloudinaryPublicId', 'cloudinaryResourceType', 'cloudinaryFormat', 'date', 'monthKey', 'year', 'isFavorite', 'durationSeconds', 'transcript', 'aiSummary', 'aiEvents', 'aiThemes', 'aiSuggestedMood', 'aiSuggestedTags', 'aiDraft', 'processingStatus', 'processingError', 'journalId', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'storageUrl', 'storagePath', 'storageProvider', 'cloudinaryAssetId', 'cloudinaryPublicId', 'cloudinaryResourceType', 'cloudinaryFormat', 'date', 'monthKey', 'year', 'isFavorite', 'durationSeconds', 'transcript', 'aiSummary', 'aiEvents', 'aiThemes', 'aiSuggestedMood', 'aiSuggestedTags', 'aiDraft', 'processingStatus', 'processingError', 'journalId', 'isMemory', 'inGallery', 'collectionName', 'updatedAt']);
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(mediaId);
       }
 
@@ -431,7 +494,7 @@ service cloud.firestore {
           && isValidId(userId) && isValidId(recapId)
           && isValidRecap(incoming(), userId)
           && incoming().keys().hasAll(['ownerId', 'periodType', 'periodKey', 'title', 'story', 'createdAt', 'updatedAt'])
-          && incoming().keys().hasOnly(['ownerId', 'periodType', 'periodKey', 'title', 'story', 'events', 'highlights', 'achievements', 'moodSummary', 'reflectionPrompt', 'mediaIds', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'periodType', 'periodKey', 'title', 'story', 'events', 'highlights', 'achievements', 'moodSummary', 'reflectionPrompt', 'mediaIds', 'isFavorite', 'createdAt', 'updatedAt'])
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerifiedOwner(userId)
@@ -442,7 +505,7 @@ service cloud.firestore {
           && incoming().periodKey == existing().periodKey
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'story', 'events', 'highlights', 'achievements', 'moodSummary', 'reflectionPrompt', 'mediaIds', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'story', 'events', 'highlights', 'achievements', 'moodSummary', 'reflectionPrompt', 'mediaIds', 'isFavorite', 'updatedAt']);
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(recapId);
       }
 
@@ -465,6 +528,27 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'date', 'description', 'isImportant', 'updatedAt']);
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(eventId);
+      }
+
+      // ---------- Memory Collections / Albums ----------
+      match /collections/{collectionId} {
+        allow get: if isValidId(userId) && isValidId(collectionId) && isVerifiedOwner(userId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(collectionId)
+          && isValidCollection(incoming(), userId)
+          && incoming().keys().hasAll(['ownerId', 'name', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'name', 'description', 'journalIds', 'conversationIds', 'mediaIds', 'memoryIds', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(collectionId)
+          && isValidCollection(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'journalIds', 'conversationIds', 'mediaIds', 'memoryIds', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(collectionId);
       }
     }
   }
