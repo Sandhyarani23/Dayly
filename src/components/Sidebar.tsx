@@ -16,6 +16,7 @@ import {
   Moon,
   MoreHorizontal,
   Pencil,
+  Phone,
   Pin,
   PinOff,
   Plus,
@@ -367,6 +368,9 @@ export function Sidebar({
                           >
                             <span className="min-w-0 flex-1 flex items-center gap-1.5">
                               {c.pinned && <Pin className="w-2.5 h-2.5 shrink-0 text-[#2F5D50]" />}
+                              {(c.sessionMode === 'voice' || c.sessionMode === 'mixed') && (
+                                <Phone className="w-2.5 h-2.5 shrink-0 text-[#2F5D50] dark:text-[#6BA894]" />
+                              )}
                               {c.journalId && (
                                 <Link2 className="w-2.5 h-2.5 shrink-0 text-[#2F5D50] dark:text-[#6BA894]" />
                               )}

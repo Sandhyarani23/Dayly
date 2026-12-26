@@ -35,6 +35,7 @@ function AppShell() {
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [companionPrompt, setCompanionPrompt] = useState<string | undefined>();
   const [memoriesMonth, setMemoriesMonth] = useState<string | undefined>();
+  const [openVoiceRequest, setOpenVoiceRequest] = useState(false);
 
   const navigate = (
     target: NavSection,
@@ -44,6 +45,7 @@ function AppShell() {
       openConversationId?: string;
       prompt?: string;
       monthKey?: string;
+      openVoice?: boolean;
     }
   ) => {
     if (payload?.openJournalDate) setJournalDate(payload.openJournalDate);
@@ -51,6 +53,10 @@ function AppShell() {
     if (payload?.openConversationId !== undefined) setActiveConvId(payload.openConversationId);
     if (payload?.prompt) setCompanionPrompt(payload.prompt);
     if (payload?.monthKey) setMemoriesMonth(payload.monthKey);
+    if (payload?.openVoice) {
+      setActiveConvId(null);
+      setOpenVoiceRequest(true);
+    }
     setSection(target);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -140,6 +146,8 @@ function AppShell() {
                   onOpenMemories={() => navigate('memories')}
                   externalConvId={activeConvId}
                   onSelectConvId={setActiveConvId}
+                  openVoiceOnMount={openVoiceRequest}
+                  onConsumeOpenVoice={() => setOpenVoiceRequest(false)}
                 />
               )}
               {section === 'journal' && (

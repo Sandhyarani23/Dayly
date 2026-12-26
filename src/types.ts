@@ -97,6 +97,9 @@ export interface UserSettings {
   customInstructions?: string;
   language: string;
   ttsVoice?: TtsVoice;
+  voiceSpeed?: number; // 0.75 - 1.25
+  voiceTone?: string;
+  voiceAutoRecord?: boolean;
   voiceAccessConsent?: VoiceAccessConsent;
   autoSpeakReplies?: boolean;
   notificationsEnabled: boolean;
@@ -162,6 +165,11 @@ export interface Conversation {
   journalId?: string;
   dateKey?: string;
   chatThemeJson?: string;
+  sessionMode?: 'text' | 'voice' | 'mixed';
+  voiceStartedAt?: string;
+  voiceEndedAt?: string;
+  voiceDurationSec?: number;
+  voiceName?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

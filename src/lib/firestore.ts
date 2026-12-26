@@ -240,6 +240,11 @@ export async function updateUserSettings(
     }
     if (updates.language !== undefined) data.language = clampStr(updates.language, LIMITS.language) || 'English';
     if (updates.ttsVoice !== undefined) data.ttsVoice = updates.ttsVoice;
+    if (updates.voiceSpeed !== undefined) {
+      data.voiceSpeed = Math.max(0.75, Math.min(1.25, Number(updates.voiceSpeed) || 1.0));
+    }
+    if (updates.voiceTone !== undefined) data.voiceTone = clampStr(updates.voiceTone, 80);
+    if (updates.voiceAutoRecord !== undefined) data.voiceAutoRecord = Boolean(updates.voiceAutoRecord);
     if (updates.voiceAccessConsent !== undefined) data.voiceAccessConsent = updates.voiceAccessConsent;
     if (updates.autoSpeakReplies !== undefined) data.autoSpeakReplies = Boolean(updates.autoSpeakReplies);
     if (updates.notificationsEnabled !== undefined) data.notificationsEnabled = Boolean(updates.notificationsEnabled);
@@ -498,7 +503,19 @@ export async function listConversations(uid: string, maxItems = 80): Promise<Con
 export async function createConversation(
   uid: string,
   title = 'New reflection',
-  extra?: Partial<Pick<Conversation, 'journalId' | 'dateKey' | 'chatThemeJson'>>
+  extra?: Partial<
+    Pick<
+      Conversation,
+      | 'journalId'
+      | 'dateKey'
+      | 'chatThemeJson'
+      | 'sessionMode'
+      | 'voiceStartedAt'
+      | 'voiceEndedAt'
+      | 'voiceDurationSec'
+      | 'voiceName'
+    >
+  >
 ): Promise<string> {
   const id = safeId('conv');
   const today = new Date();
@@ -518,6 +535,13 @@ export async function createConversation(
     };
     if (extra?.journalId) payload.journalId = clampStr(extra.journalId, LIMITS.id);
     if (extra?.chatThemeJson) payload.chatThemeJson = clampStr(extra.chatThemeJson, 3500);
+    if (extra?.sessionMode) payload.sessionMode = extra.sessionMode;
+    if (extra?.voiceStartedAt) payload.voiceStartedAt = clampStr(extra.voiceStartedAt, 40);
+    if (extra?.voiceEndedAt) payload.voiceEndedAt = clampStr(extra.voiceEndedAt, 40);
+    if (typeof extra?.voiceDurationSec === 'number' && Number.isFinite(extra.voiceDurationSec)) {
+      payload.voiceDurationSec = Math.max(0, Math.min(86400, Math.round(extra.voiceDurationSec)));
+    }
+    if (extra?.voiceName) payload.voiceName = clampStr(extra.voiceName, 64);
     await setDoc(doc(db, 'users', uid, 'conversations', id), payload);
     return id;
   } catch (err) {
@@ -540,6 +564,11 @@ export async function updateConversationMeta(
       | 'journalId'
       | 'dateKey'
       | 'chatThemeJson'
+      | 'sessionMode'
+      | 'voiceStartedAt'
+      | 'voiceEndedAt'
+      | 'voiceDurationSec'
+      | 'voiceName'
     >
   >
 ): Promise<void> {
@@ -558,6 +587,13 @@ export async function updateConversationMeta(
     if (updates.journalId !== undefined) data.journalId = clampStr(updates.journalId, LIMITS.id);
     if (updates.dateKey !== undefined) data.dateKey = clampStr(updates.dateKey, 10);
     if (updates.chatThemeJson !== undefined) data.chatThemeJson = clampStr(updates.chatThemeJson, 3500);
+    if (updates.sessionMode !== undefined) data.sessionMode = updates.sessionMode;
+    if (updates.voiceStartedAt !== undefined) data.voiceStartedAt = clampStr(updates.voiceStartedAt, 40);
+    if (updates.voiceEndedAt !== undefined) data.voiceEndedAt = clampStr(updates.voiceEndedAt, 40);
+    if (updates.voiceDurationSec !== undefined) {
+      data.voiceDurationSec = Math.max(0, Math.min(86400, Math.round(updates.voiceDurationSec)));
+    }
+    if (updates.voiceName !== undefined) data.voiceName = clampStr(updates.voiceName, 64);
     await updateDoc(doc(db, 'users', uid, 'conversations', conversationId), data);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `users/${uid}/conversations/${conversationId}`);

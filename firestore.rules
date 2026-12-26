@@ -58,6 +58,9 @@ service cloud.firestore {
         && (!('customInstructions' in data) || (data.customInstructions is string && data.customInstructions.size() <= 1000))
         && data.language is string && data.language.size() >= 2 && data.language.size() <= 40
         && (!('ttsVoice' in data) || data.ttsVoice in ['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr'])
+        && (!('voiceSpeed' in data) || (data.voiceSpeed is number && data.voiceSpeed >= 0.75 && data.voiceSpeed <= 1.25))
+        && (!('voiceTone' in data) || (data.voiceTone is string && data.voiceTone.size() <= 80))
+        && (!('voiceAutoRecord' in data) || data.voiceAutoRecord is bool)
         && (!('voiceAccessConsent' in data) || data.voiceAccessConsent in ['unset', 'granted', 'denied'])
         && (!('autoSpeakReplies' in data) || data.autoSpeakReplies is bool)
         && data.notificationsEnabled is bool
@@ -118,6 +121,11 @@ service cloud.firestore {
         && (!('journalId' in data) || (data.journalId is string && data.journalId.size() <= 128))
         && (!('dateKey' in data) || (data.dateKey is string && data.dateKey.size() <= 10))
         && (!('chatThemeJson' in data) || (data.chatThemeJson is string && data.chatThemeJson.size() <= 3500))
+        && (!('sessionMode' in data) || data.sessionMode in ['text', 'voice', 'mixed'])
+        && (!('voiceStartedAt' in data) || (data.voiceStartedAt is string && data.voiceStartedAt.size() <= 40))
+        && (!('voiceEndedAt' in data) || (data.voiceEndedAt is string && data.voiceEndedAt.size() <= 40))
+        && (!('voiceDurationSec' in data) || (data.voiceDurationSec is int && data.voiceDurationSec >= 0 && data.voiceDurationSec <= 86400))
+        && (!('voiceName' in data) || (data.voiceName is string && data.voiceName.size() <= 64))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -289,7 +297,7 @@ service cloud.firestore {
           && isValidId(userId) && isValidId(settingId)
           && isValidSettings(incoming(), userId)
           && incoming().keys().hasAll(['ownerId', 'appName', 'theme', 'personality', 'writingStyle', 'language', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'createdAt', 'updatedAt'])
-          && incoming().keys().hasOnly(['ownerId', 'appName', 'theme', 'personality', 'writingStyle', 'responseLength', 'customInstructions', 'language', 'ttsVoice', 'voiceAccessConsent', 'autoSpeakReplies', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'seasonMode', 'manualSeason', 'hemisphere', 'accentColor', 'bgTint', 'fontStyle', 'autoMemorySuggestions', 'autoRecapGeneration', 'askBeforeSavingMemory', 'memoryFrequency', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'appName', 'theme', 'personality', 'writingStyle', 'responseLength', 'customInstructions', 'language', 'ttsVoice', 'voiceSpeed', 'voiceTone', 'voiceAutoRecord', 'voiceAccessConsent', 'autoSpeakReplies', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'seasonMode', 'manualSeason', 'hemisphere', 'accentColor', 'bgTint', 'fontStyle', 'autoMemorySuggestions', 'autoRecapGeneration', 'askBeforeSavingMemory', 'memoryFrequency', 'createdAt', 'updatedAt'])
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerifiedOwner(userId)
@@ -298,7 +306,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['appName', 'theme', 'personality', 'writingStyle', 'responseLength', 'customInstructions', 'language', 'ttsVoice', 'voiceAccessConsent', 'autoSpeakReplies', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'seasonMode', 'manualSeason', 'hemisphere', 'accentColor', 'bgTint', 'fontStyle', 'autoMemorySuggestions', 'autoRecapGeneration', 'askBeforeSavingMemory', 'memoryFrequency', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['appName', 'theme', 'personality', 'writingStyle', 'responseLength', 'customInstructions', 'language', 'ttsVoice', 'voiceSpeed', 'voiceTone', 'voiceAutoRecord', 'voiceAccessConsent', 'autoSpeakReplies', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'seasonMode', 'manualSeason', 'hemisphere', 'accentColor', 'bgTint', 'fontStyle', 'autoMemorySuggestions', 'autoRecapGeneration', 'askBeforeSavingMemory', 'memoryFrequency', 'updatedAt']);
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(settingId);
       }
 
@@ -345,7 +353,7 @@ service cloud.firestore {
           && isValidId(userId) && isValidId(conversationId)
           && isValidConversation(incoming(), userId)
           && incoming().keys().hasAll(['ownerId', 'title', 'lastMessagePreview', 'messageCount', 'createdAt', 'updatedAt'])
-          && incoming().keys().hasOnly(['ownerId', 'title', 'lastMessagePreview', 'messageCount', 'pinned', 'archived', 'isMemory', 'journalId', 'dateKey', 'chatThemeJson', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'title', 'lastMessagePreview', 'messageCount', 'pinned', 'archived', 'isMemory', 'journalId', 'dateKey', 'chatThemeJson', 'sessionMode', 'voiceStartedAt', 'voiceEndedAt', 'voiceDurationSec', 'voiceName', 'createdAt', 'updatedAt'])
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerifiedOwner(userId)
@@ -354,7 +362,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'lastMessagePreview', 'messageCount', 'pinned', 'archived', 'isMemory', 'journalId', 'dateKey', 'chatThemeJson', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'lastMessagePreview', 'messageCount', 'pinned', 'archived', 'isMemory', 'journalId', 'dateKey', 'chatThemeJson', 'sessionMode', 'voiceStartedAt', 'voiceEndedAt', 'voiceDurationSec', 'voiceName', 'updatedAt']);
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(conversationId);
 
         match /messages/{messageId} {

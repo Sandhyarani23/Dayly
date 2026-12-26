@@ -29,6 +29,7 @@ import {
   Bookmark,
   RefreshCw,
   Sparkles,
+  Phone,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
@@ -82,6 +83,7 @@ import {
   VoiceInputButton,
 } from '../components/VoiceInputButton';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { VoiceCompanionModal } from '../components/VoiceCompanionModal';
 import type {
   AvatarCapability,
   ChatAttachmentKind,
@@ -103,6 +105,8 @@ interface CompanionPageProps {
   onOpenMemories?: () => void;
   externalConvId?: string | null;
   onSelectConvId?: (id: string | null) => void;
+  openVoiceOnMount?: boolean;
+  onConsumeOpenVoice?: () => void;
 }
 
 export function CompanionPage({
@@ -112,6 +116,8 @@ export function CompanionPage({
   onOpenMemories,
   externalConvId,
   onSelectConvId,
+  openVoiceOnMount,
+  onConsumeOpenVoice,
 }: CompanionPageProps) {
   const { user, profile, settings, saveSettings, appName } = useAuth();
   const {
@@ -141,6 +147,8 @@ export function CompanionPage({
   const [searchChat, setSearchChat] = useState('');
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const [themeModalOpen, setThemeModalOpen] = useState(false);
+  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
+  const [voiceAutoStart, setVoiceAutoStart] = useState(false);
   const [suggestUpdateBanner, setSuggestUpdateBanner] = useState(false);
   const [updatingExistingJournal, setUpdatingExistingJournal] = useState(false);
   const [journalUpdatePreview, setJournalUpdatePreview] = useState<{
@@ -273,6 +281,14 @@ export function CompanionPage({
       onConsumePrompt?.();
     }
   }, [initialPrompt, onConsumePrompt]);
+
+  useEffect(() => {
+    if (openVoiceOnMount) {
+      setVoiceAutoStart(true);
+      setVoiceModalOpen(true);
+      onConsumeOpenVoice?.();
+    }
+  }, [openVoiceOnMount, onConsumeOpenVoice]);
 
   useEffect(() => {
     if (externalConvId === undefined && conversations.length > 0 && !activeConvId) {
@@ -1283,6 +1299,18 @@ export function CompanionPage({
               aria-label="New conversation"
             >
               <Plus className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setVoiceAutoStart(true);
+                setVoiceModalOpen(true);
+              }}
+              title="Start live two-way voice conversation"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#2F5D50] dark:bg-[#6BA894] text-white dark:text-[#0F1110] text-xs font-medium hover:opacity-90 transition-opacity whitespace-nowrap"
+            >
+              <Phone className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Voice Call</span>
             </button>
             {activeConv && (
               <>
@@ -2319,6 +2347,28 @@ export function CompanionPage({
         onClose={() => setThemeModalOpen(false)}
         onApplyToThis={handleApplyThemeToThis}
         onApplyToAll={handleApplyThemeToAll}
+      />
+
+      <VoiceCompanionModal
+        open={voiceModalOpen}
+        conversation={activeConv}
+        messages={messages}
+        autoStart={voiceAutoStart}
+        onClose={() => {
+          setVoiceModalOpen(false);
+          setVoiceAutoStart(false);
+        }}
+        onConversationCreated={(cid) => {
+          setActiveConvId(cid);
+          void refreshConversations();
+        }}
+        onMessagesChanged={(nextMsgs) => {
+          setMessages(nextMsgs);
+        }}
+        onOpenJournal={onOpenJournal}
+        onSwitchToText={(cid) => {
+          if (cid) setActiveConvId(cid);
+        }}
       />
 
       <ConfirmDialog

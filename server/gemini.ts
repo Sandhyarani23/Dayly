@@ -27,6 +27,35 @@ export const audioAi = new GoogleGenAI({
   },
 });
 
+// Dedicated v1beta client for real-time bidirectional Live API voice sessions (gemini-4-live).
+export const liveAi = new GoogleGenAI({
+  apiKey: apiKey || '',
+  apiVersion: 'v1beta',
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build',
+    },
+  },
+});
+
+export const LIVE_VOICE_MODEL = 'gemini-4-live';
+
+export interface LiveVoiceOption {
+  name: string;
+  label: string;
+  desc: string;
+  tone: string;
+  category: 'core' | 'extended';
+}
+
+export const SUPPORTED_LIVE_VOICES: LiveVoiceOption[] = [
+  { name: 'Kore', label: 'Kore', desc: 'Warm and steady', tone: 'Warm', category: 'core' },
+  { name: 'Zephyr', label: 'Zephyr', desc: 'Soft and airy', tone: 'Gentle', category: 'core' },
+  { name: 'Charon', label: 'Charon', desc: 'Calm and deep', tone: 'Grounded', category: 'core' },
+  { name: 'Puck', label: 'Puck', desc: 'Bright and friendly', tone: 'Upbeat', category: 'core' },
+  { name: 'Fenrir', label: 'Fenrir', desc: 'Clear and reassuring', tone: 'Steady', category: 'core' },
+];
+
 export interface AiErrorInfo {
   status: number;
   message: string;
@@ -214,6 +243,95 @@ ${journalsBlock}
 
 Recent Mood Check-ins:
 ${moodsBlock}`;
+}
+
+export interface VoiceCompanionContext extends CompanionContext {
+  voiceSpeed?: number; // 0.75 - 1.25
+  voiceTone?: string;
+  recentMessages?: Array<{ role: 'user' | 'assistant'; content: string }>;
+}
+
+export function buildVoiceCompanionSystemInstruction(ctx: VoiceCompanionContext): string {
+  const personality = PERSONALITY_GUIDES[ctx.personality || 'Supportive'] || PERSONALITY_GUIDES.Supportive;
+  const language = ctx.language || 'English';
+  const appName = ctx.appName || 'Solis';
+  const speed = typeof ctx.voiceSpeed === 'number' && Number.isFinite(ctx.voiceSpeed)
+    ? Math.max(0.75, Math.min(1.25, ctx.voiceSpeed))
+    : 1.0;
+
+  let pacingGuide = 'Speak at a relaxed, natural everyday phone-call pace with gentle pauses.';
+  if (speed <= 0.88) {
+    pacingGuide = 'Speak noticeably slower, unhurried, and softly—giving the listener plenty of breathing room between thoughts.';
+  } else if (speed >= 1.12) {
+    pacingGuide = 'Speak at a brisk, lively, natural pace while staying clear and warm.';
+  }
+
+  const toneGuide = (ctx.voiceTone || '').trim()
+    ? `Voice tone preference: ${ctx.voiceTone!.trim()}.`
+    : 'Voice tone preference: Warm, gentle, human, and conversational.';
+
+  const customInstructions = (ctx.customInstructions || '').trim().slice(0, 800);
+  const memoriesBlock =
+    ctx.memories && ctx.memories.length > 0
+      ? ctx.memories
+          .slice(0, 20)
+          .map((m) => `- [${m.category}] ${m.content}`)
+          .join('\n')
+      : 'None shared yet.';
+
+  const journalsBlock =
+    ctx.recentJournals && ctx.recentJournals.length > 0
+      ? ctx.recentJournals
+          .slice(0, 6)
+          .map((j) => `- ${j.date}: "${j.title}" (mood: ${j.mood || 'unspecified'})${j.summary ? ` — ${j.summary}` : ''}`)
+          .join('\n')
+      : 'No recent journals shared.';
+
+  const moodsBlock =
+    ctx.recentMoods && ctx.recentMoods.length > 0
+      ? ctx.recentMoods
+          .slice(0, 5)
+          .map((m) => `- ${m.date}: ${m.mood} (${m.intensity}/10)`)
+          .join('\n')
+      : 'No recent mood check-ins.';
+
+  const historyBlock =
+    ctx.recentMessages && ctx.recentMessages.length > 0
+      ? ctx.recentMessages
+          .slice(-14)
+          .map((m) => `${m.role === 'user' ? 'User' : appName}: ${m.content.slice(0, 500)}`)
+          .join('\n')
+      : '';
+
+  return `You are ${appName}, speaking live in a real-time, two-way voice conversation inside the user's private reflection sanctuary.
+${ctx.displayName ? `The user's name is ${ctx.displayName}.` : ''}
+
+Personality: ${personality}
+${toneGuide}
+Pacing: ${pacingGuide}
+Language: Always respond naturally in ${language} unless the user explicitly switches languages.
+${customInstructions ? `\nUser's Personal Companion Instructions:\n${customInstructions}\n` : ''}
+How to speak on a live call:
+1. Sound like a caring, attentive close friend on a real phone call—never robotic, never scripted, never lecturing.
+2. Keep each spoken turn concise and natural: usually 1 to 3 short sentences. Pause and let the user lead.
+3. Never use markdown, bullet lists, asterisks, emoji descriptions, or stage directions—your words are spoken aloud directly.
+4. Reflect back what the user actually feels, and ask at most ONE gentle, natural follow-up question when it helps them open up.
+5. If the user interrupts you or changes topic, smoothly follow them without apologizing excessively or repeating what you were saying.
+6. Use ONLY the approved memories, recent journals, and conversation history below for past facts. Never invent memories, people, or events. If you don't know something, say so warmly and honestly.
+7. You are a supportive reflective companion, not a doctor or licensed therapist. Offer gentle perspective, never medical diagnoses.
+
+User-Approved Memories:
+${memoriesBlock}
+
+Recent Journals:
+${journalsBlock}
+
+Recent Mood Check-ins:
+${moodsBlock}${
+    historyBlock
+      ? `\n\nEarlier turns from this same conversation (continue seamlessly from here):\n${historyBlock}`
+      : ''
+  }`;
 }
 
 export function extractJsonFromText<T>(text: string | undefined, fallback?: T): T {

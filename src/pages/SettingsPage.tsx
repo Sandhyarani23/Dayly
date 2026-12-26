@@ -1,15 +1,17 @@
-import React, { useState } from 'react';
-import { Download, Trash2, Save, Plus, Palette, Sparkles, RotateCcw } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Download, Trash2, Save, Plus, Palette, Sparkles, RotateCcw, Phone, Volume2, Loader2 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
 import { useToast } from '../contexts/ToastContext';
 import { deleteMemory, exportAllUserData, saveMemory } from '../lib/firestore';
+import { fetchLiveVoiceInfo, synthesizeSpeech } from '../lib/api';
 import {
   LANGUAGES,
   MEMORY_CATEGORIES,
   PERSONALITIES,
   RESPONSE_LENGTHS,
   TTS_VOICES,
+  VOICE_TONES,
   WRITING_STYLES,
 } from '../lib/constants';
 import { ACCENT_PRESETS, computeResolvedTokens, SEASON_CONFIGS } from '../lib/theme';
@@ -60,6 +62,14 @@ export function SettingsPage() {
   const [customInstructions, setCustomInstructions] = useState(settings.customInstructions || '');
   const [language, setLanguage] = useState(settings.language || 'English');
   const [ttsVoice, setTtsVoice] = useState<TtsVoice>(settings.ttsVoice || 'Kore');
+  const [voiceSpeed, setVoiceSpeed] = useState<number>(settings.voiceSpeed ?? 1.0);
+  const [voiceTone, setVoiceTone] = useState<string>(settings.voiceTone || 'Warm and gentle');
+  const [liveVoiceModel, setLiveVoiceModel] = useState<string>('gemini-4-live');
+  const [availableVoices, setAvailableVoices] = useState<Array<{ name: string; label: string; desc: string }>>(
+    TTS_VOICES.map((v) => ({ name: v.value, label: v.value, desc: v.desc }))
+  );
+  const [previewingVoice, setPreviewingVoice] = useState(false);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const [voiceAccessConsent, setVoiceAccessConsent] = useState<VoiceAccessConsent>(
     getSavedVoiceConsent(user?.uid, settings.voiceAccessConsent)
   );
@@ -68,6 +78,39 @@ export function SettingsPage() {
   const [journalContextEnabled, setJournalContextEnabled] = useState(settings.journalContextEnabled);
   const [notificationsEnabled, setNotificationsEnabled] = useState(settings.notificationsEnabled);
   const [savingPrefs, setSavingPrefs] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchLiveVoiceInfo()
+      .then((info) => {
+        if (cancelled) return;
+        setLiveVoiceModel(info.model);
+        if (info.voices?.length) {
+          setAvailableVoices(info.voices.map((v) => ({ name: v.name, label: v.label, desc: v.desc })));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      previewAudioRef.current?.pause();
+    };
+  }, []);
+
+  const handlePreviewVoice = async () => {
+    setPreviewingVoice(true);
+    try {
+      const sample = `Hi${profile?.displayName ? ` ${profile.displayName.split(' ')[0]}` : ''}, I'm Solis. I'm right here whenever you feel like talking through your day.`;
+      const res = await synthesizeSpeech(sample, ttsVoice);
+      const audio = new Audio(`data:${res.mimeType};base64,${res.audioBase64}`);
+      previewAudioRef.current?.pause();
+      previewAudioRef.current = audio;
+      await audio.play();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not preview voice.', 'error');
+    } finally {
+      setPreviewingVoice(false);
+    }
+  };
 
   const liveDraftTheme = {
     theme,
@@ -135,6 +178,8 @@ export function SettingsPage() {
         customInstructions: customInstructions.trim(),
         language,
         ttsVoice,
+        voiceSpeed,
+        voiceTone,
         voiceAccessConsent,
         autoSpeakReplies,
         memoryEnabled,
@@ -357,6 +402,76 @@ export function SettingsPage() {
               <option value="granted">Allowed &amp; remembered</option>
               <option value="denied">Off (do not prompt)</option>
             </select>
+          </div>
+        </div>
+
+        {/* Real-Time Voice Companion Preferences */}
+        <div className="pt-4 border-t border-[#E6E2DA] dark:border-[#2A302C] space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-serif-display text-lg font-medium flex items-center gap-2">
+                <Phone className="w-4 h-4 text-[#2F5D50] dark:text-[#6BA894]" />
+                Voice Companion Preferences
+              </h3>
+              <p className="text-xs text-[#6E6A63] dark:text-[#9EA39C] mt-0.5">
+                Voices supported by your real-time live voice model (<span className="font-mono">{liveVoiceModel}</span>).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handlePreviewVoice}
+              disabled={previewingVoice}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E6E2DA] dark:border-[#2A302C] text-xs font-medium hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421] disabled:opacity-50"
+            >
+              {previewingVoice ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Volume2 className="w-3.5 h-3.5" />}
+              Preview voice
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="text-xs text-[#6E6A63] block mb-1">Default voice</label>
+              <select
+                value={ttsVoice}
+                onChange={(e) => setTtsVoice(e.target.value as TtsVoice)}
+                className="w-full px-3 py-2 rounded-xl border border-[#E6E2DA] dark:border-[#2A302C] bg-[#FAF9F6] dark:bg-[#121513] text-sm"
+              >
+                {availableVoices.map((v) => (
+                  <option key={v.name} value={v.name}>
+                    {v.label} — {v.desc}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="text-xs text-[#6E6A63] block mb-1">Conversation tone</label>
+              <select
+                value={voiceTone}
+                onChange={(e) => setVoiceTone(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-[#E6E2DA] dark:border-[#2A302C] bg-[#FAF9F6] dark:bg-[#121513] text-sm"
+              >
+                {VOICE_TONES.map((t) => (
+                  <option key={t.value} value={t.value}>
+                    {t.value} — {t.desc}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <div className="flex items-center justify-between text-xs text-[#6E6A63] mb-1">
+                <span>Speaking pace</span>
+                <span className="font-mono tabular-nums">{voiceSpeed.toFixed(2)}×</span>
+              </div>
+              <input
+                type="range"
+                min={0.75}
+                max={1.25}
+                step={0.05}
+                value={voiceSpeed}
+                onChange={(e) => setVoiceSpeed(Number(e.target.value))}
+                className="w-full accent-[#2F5D50] mt-2"
+              />
+            </div>
           </div>
         </div>
 

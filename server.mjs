@@ -4,7 +4,7 @@ import express from "express";
 import path2 from "path";
 import fs2 from "fs";
 import multer from "multer";
-import { z } from "zod";
+import { z as z2 } from "zod";
 import { createServer as createViteServer } from "vite";
 
 // server/gemini.ts
@@ -30,6 +30,23 @@ var audioAi = new GoogleGenAI({
     }
   }
 });
+var liveAi = new GoogleGenAI({
+  apiKey: apiKey || "",
+  apiVersion: "v1beta",
+  httpOptions: {
+    headers: {
+      "User-Agent": "aistudio-build"
+    }
+  }
+});
+var LIVE_VOICE_MODEL = "gemini-4-live";
+var SUPPORTED_LIVE_VOICES = [
+  { name: "Kore", label: "Kore", desc: "Warm and steady", tone: "Warm", category: "core" },
+  { name: "Zephyr", label: "Zephyr", desc: "Soft and airy", tone: "Gentle", category: "core" },
+  { name: "Charon", label: "Charon", desc: "Calm and deep", tone: "Grounded", category: "core" },
+  { name: "Puck", label: "Puck", desc: "Bright and friendly", tone: "Upbeat", category: "core" },
+  { name: "Fenrir", label: "Fenrir", desc: "Clear and reassuring", tone: "Steady", category: "core" }
+];
 function normalizeGeminiError(error) {
   const raw = error instanceof Error ? error.message : String(error);
   const lower = raw.toLowerCase();
@@ -164,6 +181,55 @@ ${journalsBlock}
 Recent Mood Check-ins:
 ${moodsBlock}`;
 }
+function buildVoiceCompanionSystemInstruction(ctx) {
+  const personality = PERSONALITY_GUIDES[ctx.personality || "Supportive"] || PERSONALITY_GUIDES.Supportive;
+  const language = ctx.language || "English";
+  const appName = ctx.appName || "Solis";
+  const speed = typeof ctx.voiceSpeed === "number" && Number.isFinite(ctx.voiceSpeed) ? Math.max(0.75, Math.min(1.25, ctx.voiceSpeed)) : 1;
+  let pacingGuide = "Speak at a relaxed, natural everyday phone-call pace with gentle pauses.";
+  if (speed <= 0.88) {
+    pacingGuide = "Speak noticeably slower, unhurried, and softly\u2014giving the listener plenty of breathing room between thoughts.";
+  } else if (speed >= 1.12) {
+    pacingGuide = "Speak at a brisk, lively, natural pace while staying clear and warm.";
+  }
+  const toneGuide = (ctx.voiceTone || "").trim() ? `Voice tone preference: ${ctx.voiceTone.trim()}.` : "Voice tone preference: Warm, gentle, human, and conversational.";
+  const customInstructions = (ctx.customInstructions || "").trim().slice(0, 800);
+  const memoriesBlock = ctx.memories && ctx.memories.length > 0 ? ctx.memories.slice(0, 20).map((m) => `- [${m.category}] ${m.content}`).join("\n") : "None shared yet.";
+  const journalsBlock = ctx.recentJournals && ctx.recentJournals.length > 0 ? ctx.recentJournals.slice(0, 6).map((j) => `- ${j.date}: "${j.title}" (mood: ${j.mood || "unspecified"})${j.summary ? ` \u2014 ${j.summary}` : ""}`).join("\n") : "No recent journals shared.";
+  const moodsBlock = ctx.recentMoods && ctx.recentMoods.length > 0 ? ctx.recentMoods.slice(0, 5).map((m) => `- ${m.date}: ${m.mood} (${m.intensity}/10)`).join("\n") : "No recent mood check-ins.";
+  const historyBlock = ctx.recentMessages && ctx.recentMessages.length > 0 ? ctx.recentMessages.slice(-14).map((m) => `${m.role === "user" ? "User" : appName}: ${m.content.slice(0, 500)}`).join("\n") : "";
+  return `You are ${appName}, speaking live in a real-time, two-way voice conversation inside the user's private reflection sanctuary.
+${ctx.displayName ? `The user's name is ${ctx.displayName}.` : ""}
+
+Personality: ${personality}
+${toneGuide}
+Pacing: ${pacingGuide}
+Language: Always respond naturally in ${language} unless the user explicitly switches languages.
+${customInstructions ? `
+User's Personal Companion Instructions:
+${customInstructions}
+` : ""}
+How to speak on a live call:
+1. Sound like a caring, attentive close friend on a real phone call\u2014never robotic, never scripted, never lecturing.
+2. Keep each spoken turn concise and natural: usually 1 to 3 short sentences. Pause and let the user lead.
+3. Never use markdown, bullet lists, asterisks, emoji descriptions, or stage directions\u2014your words are spoken aloud directly.
+4. Reflect back what the user actually feels, and ask at most ONE gentle, natural follow-up question when it helps them open up.
+5. If the user interrupts you or changes topic, smoothly follow them without apologizing excessively or repeating what you were saying.
+6. Use ONLY the approved memories, recent journals, and conversation history below for past facts. Never invent memories, people, or events. If you don't know something, say so warmly and honestly.
+7. You are a supportive reflective companion, not a doctor or licensed therapist. Offer gentle perspective, never medical diagnoses.
+
+User-Approved Memories:
+${memoriesBlock}
+
+Recent Journals:
+${journalsBlock}
+
+Recent Mood Check-ins:
+${moodsBlock}${historyBlock ? `
+
+Earlier turns from this same conversation (continue seamlessly from here):
+${historyBlock}` : ""}`;
+}
 function extractJsonFromText(text, fallback) {
   const cleaned = (text || "").trim().replace(/^```json\s*/i, "").replace(/^```\s*/i, "").replace(/\s*```$/i, "").trim();
   if (!cleaned) {
@@ -203,6 +269,23 @@ if (projectId) {
 function getConfiguredProjectId() {
   return projectId ?? null;
 }
+async function verifyFirebaseIdToken(token) {
+  if (!token || !token.trim()) {
+    throw Object.assign(new Error("Missing authentication token."), { status: 401 });
+  }
+  if (!adminAuth) {
+    throw Object.assign(new Error("Firebase authentication is not configured on this server."), {
+      status: 503
+    });
+  }
+  const decoded = await adminAuth.verifyIdToken(token.trim());
+  return {
+    uid: decoded.uid,
+    email: decoded.email,
+    emailVerified: decoded.email_verified,
+    name: typeof decoded.name === "string" ? decoded.name : void 0
+  };
+}
 async function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
@@ -216,29 +299,25 @@ async function requireAuth(req, res, next) {
     res.status(401).json({ error: "Missing authentication token." });
     return;
   }
-  if (!adminAuth) {
-    res.status(503).json({
-      error: "Firebase authentication is not configured on this server."
-    });
-    return;
-  }
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
-    req.user = {
-      uid: decoded.uid,
-      email: decoded.email,
-      emailVerified: decoded.email_verified,
-      name: typeof decoded.name === "string" ? decoded.name : void 0
-    };
+    req.user = await verifyFirebaseIdToken(token);
     next();
   } catch (err) {
+    const status = typeof err === "object" && err !== null && "status" in err && typeof err.status === "number" ? err.status : 401;
     const message = err instanceof Error ? err.message : "Invalid token";
+    if (status === 503) {
+      res.status(503).json({ error: message });
+      return;
+    }
     console.warn("Auth verification failed:", message);
     res.status(401).json({
       error: "Your session has expired or is invalid. Please sign in again."
     });
   }
 }
+
+// server.ts
+import http from "node:http";
 
 // server/cloudinary.ts
 import crypto from "crypto";
@@ -434,6 +513,386 @@ async function destroyCloudinaryAsset(params) {
   throw new Error(data.error?.message || `Unexpected Cloudinary delete response: ${data.result || "unknown"}`);
 }
 
+// server/liveVoice.ts
+import { WebSocketServer, WebSocket } from "ws";
+import { Modality } from "@google/genai";
+import { z } from "zod";
+var ALLOWED_VOICE_NAMES = new Set(SUPPORTED_LIVE_VOICES.map((v) => v.name));
+var StartFrameSchema = z.object({
+  type: z.literal("start"),
+  token: z.string().min(10).max(8e3),
+  conversationId: z.string().max(128).optional(),
+  voiceName: z.string().max(64).optional(),
+  voiceSpeed: z.number().min(0.75).max(1.25).optional(),
+  voiceTone: z.string().max(80).optional(),
+  context: z.object({
+    displayName: z.string().max(120).optional(),
+    personality: z.string().max(60).optional(),
+    writingStyle: z.string().max(60).optional(),
+    language: z.string().max(40).optional(),
+    customInstructions: z.string().max(1e3).optional(),
+    appName: z.string().max(40).optional(),
+    memories: z.array(z.object({ category: z.string().max(40), content: z.string().max(600) })).max(25).optional(),
+    recentJournals: z.array(
+      z.object({
+        date: z.string().max(20),
+        title: z.string().max(200),
+        mood: z.string().max(40).optional(),
+        summary: z.string().max(600).optional()
+      })
+    ).max(8).optional(),
+    recentMoods: z.array(
+      z.object({
+        date: z.string().max(20),
+        mood: z.string().max(40),
+        intensity: z.number()
+      })
+    ).max(7).optional()
+  }).optional(),
+  recentMessages: z.array(
+    z.object({
+      role: z.enum(["user", "assistant"]),
+      content: z.string().max(2e3)
+    })
+  ).max(20).optional()
+});
+var ClientFrameSchema = z.discriminatedUnion("type", [
+  StartFrameSchema,
+  z.object({ type: z.literal("audio"), data: z.string().min(1).max(2e5) }),
+  z.object({ type: z.literal("audio_end") }),
+  z.object({ type: z.literal("text"), text: z.string().min(1).max(4e3) }),
+  z.object({ type: z.literal("pause") }),
+  z.object({ type: z.literal("resume") }),
+  z.object({ type: z.literal("ping") }),
+  z.object({ type: z.literal("stop") })
+]);
+var activeSessionsByUid = /* @__PURE__ */ new Map();
+var MAX_SESSIONS_PER_UID = 2;
+function sendJson(ws, payload) {
+  if (ws.readyState === WebSocket.OPEN) {
+    try {
+      ws.send(JSON.stringify(payload));
+    } catch {
+    }
+  }
+}
+async function listSupportedLiveVoices() {
+  return {
+    model: LIVE_VOICE_MODEL,
+    configured: isGeminiConfigured(),
+    voices: SUPPORTED_LIVE_VOICES
+  };
+}
+function attachLiveVoiceServer(server) {
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
+  server.on("upgrade", (request, socket, head) => {
+    try {
+      const host = request.headers.host || "localhost";
+      const parsed = new URL(request.url || "/", `http://${host}`);
+      if (parsed.pathname !== "/api/live") {
+        return;
+      }
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit("connection", ws, request);
+      });
+    } catch {
+      socket.destroy();
+    }
+  });
+  wss.on("connection", (ws) => {
+    let authenticatedUid = null;
+    let session = null;
+    let starting = false;
+    let paused = false;
+    let closed = false;
+    let activeInfo = null;
+    const authTimeout = setTimeout(() => {
+      if (!authenticatedUid && !closed) {
+        sendJson(ws, {
+          type: "error",
+          code: "AUTH_TIMEOUT",
+          message: "Voice session authentication timed out. Please try again."
+        });
+        ws.close(4401, "Auth timeout");
+      }
+    }, 1e4);
+    const releaseSlot = () => {
+      if (!activeInfo) return;
+      const current = activeSessionsByUid.get(activeInfo.uid) || 0;
+      if (current <= 1) {
+        activeSessionsByUid.delete(activeInfo.uid);
+      } else {
+        activeSessionsByUid.set(activeInfo.uid, current - 1);
+      }
+      activeInfo = null;
+    };
+    const cleanup = (reason = "closed") => {
+      if (closed) return;
+      closed = true;
+      clearTimeout(authTimeout);
+      if (session) {
+        try {
+          session.close();
+        } catch {
+        }
+        session = null;
+      }
+      releaseSlot();
+      sendJson(ws, { type: "closed", reason });
+    };
+    const handleStart = async (frame) => {
+      if (starting || session || closed) return;
+      starting = true;
+      if (!isGeminiConfigured()) {
+        sendJson(ws, {
+          type: "error",
+          code: "MISSING_API_KEY",
+          message: "GEMINI_API_KEY is not configured yet. Add it in Settings > Secrets to enable real-time voice conversations."
+        });
+        ws.close(4503, "Gemini not configured");
+        return;
+      }
+      let verified;
+      try {
+        verified = await verifyFirebaseIdToken(frame.token);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Authentication failed.";
+        sendJson(ws, {
+          type: "error",
+          code: "UNAUTHORIZED",
+          message: msg.includes("not configured") ? msg : "Your session has expired or is invalid. Please sign in again."
+        });
+        ws.close(4401, "Unauthorized");
+        return;
+      }
+      if (!verified.emailVerified) {
+        sendJson(ws, {
+          type: "error",
+          code: "EMAIL_UNVERIFIED",
+          message: "Please verify your email address before starting a live voice call."
+        });
+        ws.close(4403, "Email unverified");
+        return;
+      }
+      const currentCount = activeSessionsByUid.get(verified.uid) || 0;
+      if (currentCount >= MAX_SESSIONS_PER_UID) {
+        sendJson(ws, {
+          type: "error",
+          code: "TOO_MANY_SESSIONS",
+          message: "You already have an active voice call open in another tab. Please end it first."
+        });
+        ws.close(4429, "Too many sessions");
+        return;
+      }
+      clearTimeout(authTimeout);
+      authenticatedUid = verified.uid;
+      activeSessionsByUid.set(verified.uid, currentCount + 1);
+      activeInfo = { uid: verified.uid, count: 1 };
+      const requestedVoice = frame.voiceName && ALLOWED_VOICE_NAMES.has(frame.voiceName) ? frame.voiceName : "Kore";
+      const systemInstruction = buildVoiceCompanionSystemInstruction({
+        ...frame.context || {},
+        voiceSpeed: frame.voiceSpeed,
+        voiceTone: frame.voiceTone,
+        recentMessages: frame.recentMessages
+      });
+      sendJson(ws, { type: "status", state: "connecting" });
+      try {
+        const liveSession = await liveAi.live.connect({
+          model: LIVE_VOICE_MODEL,
+          config: {
+            responseModalities: [Modality.AUDIO],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName: requestedVoice
+                }
+              }
+            },
+            inputAudioTranscription: {},
+            outputAudioTranscription: {},
+            systemInstruction
+          },
+          callbacks: {
+            onopen: () => {
+              if (!closed) {
+                sendJson(ws, { type: "status", state: "connected" });
+              }
+            },
+            onmessage: (message) => {
+              if (closed) return;
+              const content = message.serverContent;
+              if (!content) return;
+              if (content.modelTurn?.parts) {
+                for (const part of content.modelTurn.parts) {
+                  if (part.inlineData?.data) {
+                    const mime = part.inlineData.mimeType || "audio/pcm;rate=24000";
+                    sendJson(ws, {
+                      type: "audio",
+                      data: part.inlineData.data,
+                      mimeType: mime
+                    });
+                  }
+                }
+              }
+              if (content.interimInputTranscription?.text) {
+                sendJson(ws, {
+                  type: "input_interim",
+                  text: content.interimInputTranscription.text
+                });
+              }
+              if (content.inputTranscription?.text) {
+                sendJson(ws, {
+                  type: "input_transcript",
+                  text: content.inputTranscription.text
+                });
+              }
+              if (content.outputTranscription?.text) {
+                sendJson(ws, {
+                  type: "output_transcript",
+                  text: content.outputTranscription.text
+                });
+              }
+              if (content.interrupted) {
+                sendJson(ws, { type: "interrupted" });
+              }
+              if (content.generationComplete) {
+                sendJson(ws, { type: "generation_complete" });
+              }
+              if (content.turnComplete) {
+                sendJson(ws, { type: "turn_complete" });
+              }
+            },
+            onerror: (err) => {
+              if (closed) return;
+              const info = normalizeGeminiError(err);
+              console.warn("Gemini Live error:", info.code, info.message);
+              sendJson(ws, {
+                type: "error",
+                code: info.code || "LIVE_ERROR",
+                message: info.message
+              });
+            },
+            onclose: (event) => {
+              if (closed) return;
+              const reason = event && typeof event === "object" && "reason" in event && event.reason ? String(event.reason) : "Live session ended";
+              cleanup(reason);
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.close(1e3, reason.slice(0, 120));
+              }
+            }
+          }
+        });
+        if (closed) {
+          try {
+            liveSession.close();
+          } catch {
+          }
+          return;
+        }
+        session = liveSession;
+        sendJson(ws, {
+          type: "ready",
+          model: LIVE_VOICE_MODEL,
+          voiceName: requestedVoice
+        });
+      } catch (err) {
+        const info = normalizeGeminiError(err);
+        console.error("Failed to open Gemini Live session:", info.status, info.code, info.message);
+        sendJson(ws, {
+          type: "error",
+          code: info.code || "CONNECT_FAILED",
+          message: info.code === "MODEL_NOT_FOUND" ? `Real-time voice model "${LIVE_VOICE_MODEL}" is not available on this API key or environment yet. (${info.message})` : info.message
+        });
+        cleanup("connect_failed");
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.close(4500, "Live connect failed");
+        }
+      }
+    };
+    ws.on("message", (raw) => {
+      if (closed) return;
+      let parsedJson;
+      try {
+        parsedJson = JSON.parse(raw.toString());
+      } catch {
+        sendJson(ws, { type: "error", code: "INVALID_JSON", message: "Invalid message format." });
+        return;
+      }
+      const parsed = ClientFrameSchema.safeParse(parsedJson);
+      if (!parsed.success) {
+        sendJson(ws, { type: "error", code: "INVALID_FRAME", message: "Unsupported voice frame." });
+        return;
+      }
+      const msg = parsed.data;
+      if (msg.type === "ping") {
+        sendJson(ws, { type: "pong" });
+        return;
+      }
+      if (msg.type === "start") {
+        void handleStart(msg);
+        return;
+      }
+      if (!authenticatedUid || !session) {
+        sendJson(ws, { type: "error", code: "NOT_READY", message: "Voice session is not ready yet." });
+        return;
+      }
+      if (msg.type === "audio") {
+        if (paused) return;
+        try {
+          session.sendRealtimeInput({
+            audio: {
+              data: msg.data,
+              mimeType: "audio/pcm;rate=16000"
+            }
+          });
+        } catch (err) {
+          console.warn("Error forwarding audio chunk:", err);
+        }
+        return;
+      }
+      if (msg.type === "audio_end") {
+        try {
+          session.sendRealtimeInput({ audioStreamEnd: true });
+        } catch {
+        }
+        return;
+      }
+      if (msg.type === "text") {
+        try {
+          session.sendRealtimeInput({ text: msg.text });
+        } catch (err) {
+          const info = normalizeGeminiError(err);
+          sendJson(ws, { type: "error", code: info.code || "SEND_ERROR", message: info.message });
+        }
+        return;
+      }
+      if (msg.type === "pause") {
+        paused = true;
+        try {
+          session.sendRealtimeInput({ audioStreamEnd: true });
+        } catch {
+        }
+        sendJson(ws, { type: "status", state: "paused" });
+        return;
+      }
+      if (msg.type === "resume") {
+        paused = false;
+        sendJson(ws, { type: "status", state: "listening" });
+        return;
+      }
+      if (msg.type === "stop") {
+        cleanup("user_ended");
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.close(1e3, "Session ended");
+        }
+      }
+    });
+    ws.on("close", () => cleanup("socket_closed"));
+    ws.on("error", () => cleanup("socket_error"));
+  });
+  return wss;
+}
+
 // server.ts
 var app = express();
 var PORT = Number(process.env.PORT) || 3e3;
@@ -583,9 +1042,9 @@ app.get("/api/health", (_req, res) => {
 app.get("/api/media/status", requireAuth, (_req, res) => {
   res.json(getCloudinaryStatus());
 });
-var signUploadSchema = z.object({
-  mediaId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/, "Invalid media identifier."),
-  mediaType: z.enum(["photo", "video", "audio"])
+var signUploadSchema = z2.object({
+  mediaId: z2.string().regex(/^[a-zA-Z0-9_-]{1,128}$/, "Invalid media identifier."),
+  mediaType: z2.enum(["photo", "video", "audio"])
 });
 app.post(
   "/api/media/sign-upload",
@@ -630,9 +1089,9 @@ app.post(
     }
   }
 );
-var deleteMediaSchema = z.object({
-  publicId: z.string().min(1).max(300),
-  resourceType: z.enum(["image", "video", "raw"]).default("image")
+var deleteMediaSchema = z2.object({
+  publicId: z2.string().min(1).max(300),
+  resourceType: z2.enum(["image", "video", "raw"]).default("image")
 });
 app.post(
   "/api/media/delete",
@@ -699,40 +1158,40 @@ app.get("/api/ai/avatar-capability", requireAuth, (_req, res) => {
     notes: "Voice input (speech-to-text) and spoken responses (text-to-speech) are active. An expressive real-time avatar can be connected later via a compatible Live WebRTC avatar provider."
   });
 });
-var chatRequestSchema = z.object({
-  messages: z.array(
-    z.object({
-      role: z.enum(["user", "assistant"]),
-      content: z.string().min(1).max(16e3)
+var chatRequestSchema = z2.object({
+  messages: z2.array(
+    z2.object({
+      role: z2.enum(["user", "assistant"]),
+      content: z2.string().min(1).max(16e3)
     })
   ).min(1).max(60),
-  context: z.object({
-    displayName: z.string().max(120).optional(),
-    personality: z.string().max(40).optional(),
-    writingStyle: z.string().max(40).optional(),
-    responseLength: z.enum(["balanced", "short", "detailed", "structured"]).optional(),
-    customInstructions: z.string().max(1e3).optional(),
-    language: z.string().max(40).optional(),
-    appName: z.string().max(60).optional(),
-    memories: z.array(
-      z.object({
-        category: z.string().max(40),
-        content: z.string().max(600)
+  context: z2.object({
+    displayName: z2.string().max(120).optional(),
+    personality: z2.string().max(40).optional(),
+    writingStyle: z2.string().max(40).optional(),
+    responseLength: z2.enum(["balanced", "short", "detailed", "structured"]).optional(),
+    customInstructions: z2.string().max(1e3).optional(),
+    language: z2.string().max(40).optional(),
+    appName: z2.string().max(60).optional(),
+    memories: z2.array(
+      z2.object({
+        category: z2.string().max(40),
+        content: z2.string().max(600)
       })
     ).max(40).optional(),
-    recentJournals: z.array(
-      z.object({
-        date: z.string().max(20),
-        title: z.string().max(160),
-        mood: z.string().max(30).optional(),
-        summary: z.string().max(500).optional()
+    recentJournals: z2.array(
+      z2.object({
+        date: z2.string().max(20),
+        title: z2.string().max(160),
+        mood: z2.string().max(30).optional(),
+        summary: z2.string().max(500).optional()
       })
     ).max(12).optional(),
-    recentMoods: z.array(
-      z.object({
-        date: z.string().max(20),
-        mood: z.string().max(30),
-        intensity: z.number().min(1).max(10)
+    recentMoods: z2.array(
+      z2.object({
+        date: z2.string().max(20),
+        mood: z2.string().max(30),
+        intensity: z2.number().min(1).max(10)
       })
     ).max(14).optional()
   }).optional()
@@ -940,11 +1399,11 @@ app.post("/api/ai/generate-journal", requireAuth, rateLimit(15), async (req, res
     res.status(503).json(normalizeGeminiError("missing"));
     return;
   }
-  const schema = z.object({
-    messages: z.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().min(1).max(16e3) })).min(1).max(60),
-    writingStyle: z.string().max(40).optional(),
-    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-    language: z.string().max(40).optional()
+  const schema = z2.object({
+    messages: z2.array(z2.object({ role: z2.enum(["user", "assistant"]), content: z2.string().min(1).max(16e3) })).min(1).max(60),
+    writingStyle: z2.string().max(40).optional(),
+    date: z2.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    language: z2.string().max(40).optional()
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -998,9 +1457,9 @@ app.post("/api/ai/extract-memories", requireAuth, rateLimit(15), async (req, res
     res.status(503).json(normalizeGeminiError("missing"));
     return;
   }
-  const schema = z.object({
-    messages: z.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().min(1).max(12e3) })).min(1).max(40),
-    existingMemories: z.array(z.string().max(400)).max(60).optional()
+  const schema = z2.object({
+    messages: z2.array(z2.object({ role: z2.enum(["user", "assistant"]), content: z2.string().min(1).max(12e3) })).min(1).max(40),
+    existingMemories: z2.array(z2.string().max(400)).max(60).optional()
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -1066,7 +1525,7 @@ app.post("/api/ai/suggest-mood", requireAuth, rateLimit(20), async (req, res) =>
     res.status(503).json(normalizeGeminiError("missing"));
     return;
   }
-  const schema = z.object({ text: z.string().min(5).max(16e3) });
+  const schema = z2.object({ text: z2.string().min(5).max(16e3) });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "Please write a short reflection first so a mood can be suggested." });
@@ -1108,10 +1567,10 @@ app.post("/api/ai/reflection-prompt", requireAuth, rateLimit(15), async (req, re
     res.status(503).json(normalizeGeminiError("missing"));
     return;
   }
-  const schema = z.object({
-    recentMoods: z.array(z.string().max(40)).max(10).optional(),
-    recentTopics: z.array(z.string().max(120)).max(10).optional(),
-    timeOfDay: z.string().max(30).optional()
+  const schema = z2.object({
+    recentMoods: z2.array(z2.string().max(40)).max(10).optional(),
+    recentTopics: z2.array(z2.string().max(120)).max(10).optional(),
+    timeOfDay: z2.string().max(30).optional()
   });
   const parsed = schema.safeParse(req.body || {});
   const data = parsed.success ? parsed.data : {};
@@ -1290,9 +1749,9 @@ app.post("/api/ai/tts", requireAuth, rateLimit(20), async (req, res) => {
     res.status(503).json(normalizeGeminiError("missing"));
     return;
   }
-  const schema = z.object({
-    text: z.string().min(1).max(3500),
-    voice: z.enum(["Kore", "Puck", "Charon", "Fenrir", "Zephyr"]).optional()
+  const schema = z2.object({
+    text: z2.string().min(1).max(3500),
+    voice: z2.enum(["Kore", "Puck", "Charon", "Fenrir", "Zephyr"]).optional()
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -1347,25 +1806,25 @@ app.post("/api/ai/weekly-insights", requireAuth, rateLimit(10), async (req, res)
     res.status(503).json(normalizeGeminiError("missing"));
     return;
   }
-  const schema = z.object({
-    periodLabel: z.string().max(60),
-    journals: z.array(
-      z.object({
-        date: z.string(),
-        title: z.string(),
-        mood: z.string().optional(),
-        tags: z.array(z.string()).optional(),
-        excerpt: z.string().max(800)
+  const schema = z2.object({
+    periodLabel: z2.string().max(60),
+    journals: z2.array(
+      z2.object({
+        date: z2.string(),
+        title: z2.string(),
+        mood: z2.string().optional(),
+        tags: z2.array(z2.string()).optional(),
+        excerpt: z2.string().max(800)
       })
     ),
-    moods: z.array(
-      z.object({
-        date: z.string(),
-        mood: z.string(),
-        intensity: z.number()
+    moods: z2.array(
+      z2.object({
+        date: z2.string(),
+        mood: z2.string(),
+        intensity: z2.number()
       })
     ),
-    goals: z.array(z.object({ title: z.string(), status: z.string(), progress: z.number() })).optional()
+    goals: z2.array(z2.object({ title: z2.string(), status: z2.string(), progress: z2.number() })).optional()
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -1431,19 +1890,19 @@ app.post("/api/ai/monthly-recap", requireAuth, rateLimit(10), async (req, res) =
     res.status(503).json(normalizeGeminiError("missing"));
     return;
   }
-  const schema = z.object({
-    monthLabel: z.string().max(60),
-    journals: z.array(
-      z.object({
-        date: z.string(),
-        title: z.string(),
-        mood: z.string().optional(),
-        excerpt: z.string().max(800)
+  const schema = z2.object({
+    monthLabel: z2.string().max(60),
+    journals: z2.array(
+      z2.object({
+        date: z2.string(),
+        title: z2.string(),
+        mood: z2.string().optional(),
+        excerpt: z2.string().max(800)
       })
     ),
-    moods: z.array(z.object({ date: z.string(), mood: z.string(), intensity: z.number() })),
-    events: z.array(z.object({ date: z.string(), title: z.string(), description: z.string().optional() })).optional(),
-    mediaTitles: z.array(z.string().max(160)).max(30).optional()
+    moods: z2.array(z2.object({ date: z2.string(), mood: z2.string(), intensity: z2.number() })),
+    events: z2.array(z2.object({ date: z2.string(), title: z2.string(), description: z2.string().optional() })).optional(),
+    mediaTitles: z2.array(z2.string().max(160)).max(30).optional()
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -1501,30 +1960,30 @@ ${JSON.stringify(parsed.data.mediaTitles || [], null, 2)}`,
     res.status(info.status).json({ error: info.message, code: info.code });
   }
 });
-var memoryReelSchema = z.object({
-  monthLabel: z.string().min(1).max(60),
-  items: z.array(
-    z.object({
-      id: z.string().min(1).max(128),
-      title: z.string().max(180),
-      date: z.string().max(20),
-      description: z.string().max(500).optional(),
-      url: z.string().max(2e3).optional()
+var memoryReelSchema = z2.object({
+  monthLabel: z2.string().min(1).max(60),
+  items: z2.array(
+    z2.object({
+      id: z2.string().min(1).max(128),
+      title: z2.string().max(180),
+      date: z2.string().max(20),
+      description: z2.string().max(500).optional(),
+      url: z2.string().max(2e3).optional()
     })
   ).min(1).max(24),
-  journals: z.array(
-    z.object({
-      date: z.string().max(20),
-      title: z.string().max(180),
-      mood: z.string().max(40).optional(),
-      excerpt: z.string().max(400)
+  journals: z2.array(
+    z2.object({
+      date: z2.string().max(20),
+      title: z2.string().max(180),
+      mood: z2.string().max(40).optional(),
+      excerpt: z2.string().max(400)
     })
   ).max(25).optional(),
-  moods: z.array(
-    z.object({
-      date: z.string().max(20),
-      mood: z.string().max(40),
-      intensity: z.number().min(1).max(10)
+  moods: z2.array(
+    z2.object({
+      date: z2.string().max(20),
+      mood: z2.string().max(40),
+      intensity: z2.number().min(1).max(10)
     })
   ).max(40).optional()
 });
@@ -1656,8 +2115,8 @@ app.post("/api/ai/generate-title", requireAuth, rateLimit(30), async (req, res) 
     res.status(503).json(normalizeGeminiError("missing"));
     return;
   }
-  const schema = z.object({
-    messages: z.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().min(1).max(4e3) })).min(1).max(12)
+  const schema = z2.object({
+    messages: z2.array(z2.object({ role: z2.enum(["user", "assistant"]), content: z2.string().min(1).max(4e3) })).min(1).max(12)
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -1692,18 +2151,18 @@ app.post(
       res.status(503).json(normalizeGeminiError("missing"));
       return;
     }
-    const schema = z.object({
-      existingJournal: z.object({
-        title: z.string().max(180),
-        content: z.string().max(4e4),
-        summary: z.string().max(800).optional(),
-        mood: z.string().max(30),
-        moodIntensity: z.number().min(1).max(10).optional(),
-        tags: z.array(z.string().max(40)).max(12).optional()
+    const schema = z2.object({
+      existingJournal: z2.object({
+        title: z2.string().max(180),
+        content: z2.string().max(4e4),
+        summary: z2.string().max(800).optional(),
+        mood: z2.string().max(30),
+        moodIntensity: z2.number().min(1).max(10).optional(),
+        tags: z2.array(z2.string().max(40)).max(12).optional()
       }),
-      messages: z.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().min(1).max(16e3) })).min(1).max(80),
-      writingStyle: z.string().max(40).optional(),
-      language: z.string().max(40).optional()
+      messages: z2.array(z2.object({ role: z2.enum(["user", "assistant"]), content: z2.string().min(1).max(16e3) })).min(1).max(80),
+      writingStyle: z2.string().max(40).optional(),
+      language: z2.string().max(40).optional()
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
@@ -1768,26 +2227,26 @@ app.post("/api/ai/suggest-memories", requireAuth, rateLimit(12), async (req, res
     res.status(503).json(normalizeGeminiError("missing"));
     return;
   }
-  const schema = z.object({
-    journals: z.array(
-      z.object({
-        id: z.string().max(128),
-        date: z.string().max(20),
-        title: z.string().max(180),
-        mood: z.string().max(30).optional(),
-        excerpt: z.string().max(600)
+  const schema = z2.object({
+    journals: z2.array(
+      z2.object({
+        id: z2.string().max(128),
+        date: z2.string().max(20),
+        title: z2.string().max(180),
+        mood: z2.string().max(30).optional(),
+        excerpt: z2.string().max(600)
       })
     ).max(30),
-    conversations: z.array(
-      z.object({
-        id: z.string().max(128),
-        date: z.string().max(20).optional(),
-        title: z.string().max(160),
-        preview: z.string().max(300)
+    conversations: z2.array(
+      z2.object({
+        id: z2.string().max(128),
+        date: z2.string().max(20).optional(),
+        title: z2.string().max(160),
+        preview: z2.string().max(300)
       })
     ).max(25).optional(),
-    mediaTitles: z.array(z.object({ id: z.string().max(128), date: z.string().max(20), title: z.string().max(180), type: z.string().max(20) })).max(25).optional(),
-    existingMemories: z.array(z.string().max(400)).max(80).optional()
+    mediaTitles: z2.array(z2.object({ id: z2.string().max(128), date: z2.string().max(20), title: z2.string().max(180), type: z2.string().max(20) })).max(25).optional(),
+    existingMemories: z2.array(z2.string().max(400)).max(80).optional()
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -1880,21 +2339,21 @@ app.post("/api/ai/generate-recap", requireAuth, rateLimit(12), async (req, res) 
     res.status(503).json(normalizeGeminiError("missing"));
     return;
   }
-  const schema = z.object({
-    periodType: z.enum(["daily", "weekly", "monthly", "yearly"]),
-    periodLabel: z.string().min(1).max(80),
-    journals: z.array(
-      z.object({
-        date: z.string(),
-        title: z.string(),
-        mood: z.string().optional(),
-        excerpt: z.string().max(800)
+  const schema = z2.object({
+    periodType: z2.enum(["daily", "weekly", "monthly", "yearly"]),
+    periodLabel: z2.string().min(1).max(80),
+    journals: z2.array(
+      z2.object({
+        date: z2.string(),
+        title: z2.string(),
+        mood: z2.string().optional(),
+        excerpt: z2.string().max(800)
       })
     ),
-    moods: z.array(z.object({ date: z.string(), mood: z.string(), intensity: z.number() })),
-    events: z.array(z.object({ date: z.string(), title: z.string(), description: z.string().optional() })).optional(),
-    mediaTitles: z.array(z.string().max(160)).max(40).optional(),
-    chatSummaries: z.array(z.object({ title: z.string().max(160), preview: z.string().max(300) })).max(20).optional()
+    moods: z2.array(z2.object({ date: z2.string(), mood: z2.string(), intensity: z2.number() })),
+    events: z2.array(z2.object({ date: z2.string(), title: z2.string(), description: z2.string().optional() })).optional(),
+    mediaTitles: z2.array(z2.string().max(160)).max(40).optional(),
+    chatSummaries: z2.array(z2.object({ title: z2.string().max(160), preview: z2.string().max(300) })).max(20).optional()
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -1956,6 +2415,15 @@ ${JSON.stringify(mediaTitles, null, 2)}`,
     res.status(info.status).json({ error: info.message, code: info.code });
   }
 });
+app.get("/api/voice/voices", requireAuth, async (_req, res) => {
+  try {
+    const info = await listSupportedLiveVoices();
+    res.json(info);
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
 app.use("/api", (err, _req, res, _next) => {
   console.error("Unhandled API error:", err);
   const msg = err instanceof Error ? err.message : "Internal server error";
@@ -1977,7 +2445,9 @@ async function startServer() {
       });
     }
   }
-  app.listen(PORT, "0.0.0.0", () => {
+  const httpServer = http.createServer(app);
+  attachLiveVoiceServer(httpServer);
+  httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Solis server listening on http://localhost:${PORT} (${isProd ? "production" : "dev"})`);
   });
 }

@@ -16,6 +16,7 @@ import {
   withRetry,
 } from './server/gemini.ts';
 import { getConfiguredProjectId, requireAuth, type AuthenticatedRequest } from './server/auth.ts';
+import http from 'node:http';
 import {
   createSignedUploadPayload,
   destroyCloudinaryAsset,
@@ -23,6 +24,7 @@ import {
   getUserPublicIdPrefix,
   isCloudinaryConfigured,
 } from './server/cloudinary.ts';
+import { attachLiveVoiceServer, listSupportedLiveVoices } from './server/liveVoice.ts';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -1811,6 +1813,17 @@ ${JSON.stringify(mediaTitles, null, 2)}`,
   }
 });
 
+// Supported real-time voice companion voices & model availability
+app.get('/api/voice/voices', requireAuth, async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    const info = await listSupportedLiveVoices();
+    res.json(info);
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+
 // Global error handler for API
 app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   console.error('Unhandled API error:', err);
@@ -1835,7 +1848,10 @@ async function startServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = http.createServer(app);
+  attachLiveVoiceServer(httpServer);
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Solis server listening on http://localhost:${PORT} (${isProd ? 'production' : 'dev'})`);
   });
 }

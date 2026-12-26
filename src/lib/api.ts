@@ -233,6 +233,14 @@ export async function synthesizeSpeech(text: string, voice = 'Kore'): Promise<{ 
   });
 }
 
+export async function fetchLiveVoiceInfo(): Promise<{
+  model: string;
+  configured: boolean;
+  voices: Array<{ name: string; label: string; desc: string; tone: string; category: 'core' | 'extended' }>;
+}> {
+  return apiFetch('/api/voice/voices');
+}
+
 export async function generateWeeklyInsights(payload: {
   periodLabel: string;
   journals: Array<{ date: string; title: string; mood?: string; tags?: string[]; excerpt: string }>;

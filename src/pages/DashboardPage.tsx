@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Calendar as CalendarIcon,
   Check,
+  Phone,
 } from 'lucide-react';
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useAuth } from '../contexts/AuthContext';
@@ -29,7 +30,10 @@ import { InteractiveCalendar } from '../components/InteractiveCalendar';
 import type { MoodType, NavSection } from '../types';
 
 interface DashboardPageProps {
-  onNavigate: (section: NavSection, payload?: { openJournalDate?: string; openJournalId?: string; prompt?: string }) => void;
+  onNavigate: (
+    section: NavSection,
+    payload?: { openJournalDate?: string; openJournalId?: string; prompt?: string; openVoice?: boolean }
+  ) => void;
 }
 
 export function DashboardPage({ onNavigate }: DashboardPageProps) {
@@ -168,10 +172,10 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
           </button>
           <button
             type="button"
-            onClick={() => onNavigate('companion')}
+            onClick={() => onNavigate('companion', { openVoice: true })}
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#E6E2DA] dark:border-[#2A302C] bg-white dark:bg-[#161917] hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421] text-sm font-medium transition-colors whitespace-nowrap"
           >
-            <MessageCircle className="w-4 h-4" />
+            <Phone className="w-4 h-4 text-[#2F5D50] dark:text-[#6BA894]" />
             Talk to companion
           </button>
         </div>

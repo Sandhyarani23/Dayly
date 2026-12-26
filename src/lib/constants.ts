@@ -71,6 +71,14 @@ export const TTS_VOICES: Array<{ value: TtsVoice; desc: string }> = [
   { value: 'Fenrir', desc: 'Grounded and clear' },
 ];
 
+export const VOICE_TONES: Array<{ value: string; desc: string }> = [
+  { value: 'Warm and gentle', desc: 'Tender, unhurried, and comforting' },
+  { value: 'Calm and grounded', desc: 'Quiet, steady, and soothing' },
+  { value: 'Bright and friendly', desc: 'Light, encouraging, like a close friend' },
+  { value: 'Thoughtful and reflective', desc: 'Curious, nuanced, and deep' },
+  { value: 'Direct and clear', desc: 'Concise, practical, and honest' },
+];
+
 export const MEMORY_CATEGORIES: Array<{ value: MemoryCategory; label: string }> = [
   { value: 'preference', label: 'Preference' },
   { value: 'event', label: 'Important event' },

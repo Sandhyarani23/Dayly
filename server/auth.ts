@@ -43,10 +43,38 @@ export function getConfiguredProjectId(): string | null {
   return projectId ?? null;
 }
 
+export interface VerifiedUser {
+  uid: string;
+  email?: string;
+  emailVerified?: boolean;
+  name?: string;
+}
+
 /**
- * Verifies Firebase ID token from Authorization: Bearer <token>.
+ * Verifies a Firebase ID token directly (shared by REST middleware and WebSocket upgrade).
  * Uses verifyIdToken(token) without checkRevoked so it needs no IAM permissions
  * and works on both Starter Tier and user-owned Firebase projects.
+ */
+export async function verifyFirebaseIdToken(token: string): Promise<VerifiedUser> {
+  if (!token || !token.trim()) {
+    throw Object.assign(new Error('Missing authentication token.'), { status: 401 });
+  }
+  if (!adminAuth) {
+    throw Object.assign(new Error('Firebase authentication is not configured on this server.'), {
+      status: 503,
+    });
+  }
+  const decoded = await adminAuth.verifyIdToken(token.trim());
+  return {
+    uid: decoded.uid,
+    email: decoded.email,
+    emailVerified: decoded.email_verified,
+    name: typeof decoded.name === 'string' ? decoded.name : undefined,
+  };
+}
+
+/**
+ * Express middleware verifying Authorization: Bearer <token>.
  */
 export async function requireAuth(
   req: AuthenticatedRequest,
@@ -67,24 +95,19 @@ export async function requireAuth(
     return;
   }
 
-  if (!adminAuth) {
-    res.status(503).json({
-      error: 'Firebase authentication is not configured on this server.',
-    });
-    return;
-  }
-
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
-    req.user = {
-      uid: decoded.uid,
-      email: decoded.email,
-      emailVerified: decoded.email_verified,
-      name: typeof decoded.name === 'string' ? decoded.name : undefined,
-    };
+    req.user = await verifyFirebaseIdToken(token);
     next();
   } catch (err) {
+    const status =
+      typeof err === 'object' && err !== null && 'status' in err && typeof (err as { status: unknown }).status === 'number'
+        ? (err as { status: number }).status
+        : 401;
     const message = err instanceof Error ? err.message : 'Invalid token';
+    if (status === 503) {
+      res.status(503).json({ error: message });
+      return;
+    }
     console.warn('Auth verification failed:', message);
     res.status(401).json({
       error: 'Your session has expired or is invalid. Please sign in again.',
