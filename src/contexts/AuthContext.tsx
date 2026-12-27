@@ -92,6 +92,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           accentColor: typeof parsed.accentColor === 'string' ? parsed.accentColor : '',
           bgTint: parsed.bgTint || 'default',
           fontStyle: parsed.fontStyle || 'serif',
+          customPaletteJson: typeof parsed.customPaletteJson === 'string' ? parsed.customPaletteJson : '',
         };
       }
     } catch {

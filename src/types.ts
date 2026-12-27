@@ -69,6 +69,7 @@ export type NavSection =
   | 'journal'
   | 'video-diary'
   | 'gallery'
+  | 'community'
   | 'moods'
   | 'memories'
   | 'insights'
@@ -112,6 +113,7 @@ export interface UserSettings {
   accentColor?: string;
   bgTint?: BgTintType;
   fontStyle?: FontStyleType;
+  customPaletteJson?: string;
   // AI-initiated Memories & Recaps controls
   autoMemorySuggestions?: boolean;
   autoRecapGeneration?: boolean;
@@ -344,4 +346,242 @@ export interface WeeklyInsightResult {
   achievements: string[];
   gentleSuggestions: string[];
   reflectionQuestion: string;
+}
+
+// ---------- Global Color Palette Customization ----------
+export interface CustomColorPalette {
+  id?: string;
+  name?: string;
+  bg?: string;
+  surface?: string;
+  inset?: string;
+  border?: string;
+  ink?: string;
+  muted?: string;
+  accent?: string;
+  sidebarBg?: string;
+  navActiveBg?: string;
+  iconColor?: string;
+  buttonBg?: string;
+  buttonText?: string;
+  calendarHighlight?: string;
+  gradientEnabled?: boolean;
+  gradientFrom?: string;
+  gradientTo?: string;
+  savedPalettes?: Array<{
+    id: string;
+    name: string;
+    colors: {
+      bg: string;
+      surface: string;
+      inset: string;
+      border: string;
+      ink: string;
+      muted: string;
+      accent: string;
+      sidebarBg?: string;
+      navActiveBg?: string;
+      iconColor?: string;
+      buttonBg?: string;
+      buttonText?: string;
+      calendarHighlight?: string;
+      gradientEnabled?: boolean;
+      gradientFrom?: string;
+      gradientTo?: string;
+    };
+  }>;
+}
+
+// ---------- Community & Social Types ----------
+export const COMMUNITY_CATEGORIES = [
+  'Reflection',
+  'Mindfulness',
+  'Gratitude',
+  'Growth',
+  'Creativity',
+  'Relationships',
+  'Wellness',
+  'Travel & Moments',
+  'Daily Life',
+] as const;
+
+export type CommunityCategory = (typeof COMMUNITY_CATEGORIES)[number];
+
+export interface PublicProfile {
+  id: string; // uid
+  ownerId: string;
+  displayName: string;
+  photoURL?: string;
+  bio?: string;
+  interests?: string[];
+  isDiscoverable: boolean;
+  allowFriendRequests: boolean;
+  showActivityToFriends: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PublicJournalPost {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorPhoto?: string;
+  title: string;
+  content: string;
+  summary?: string;
+  category: string;
+  tags?: string[];
+  mood?: MoodType;
+  mediaUrls?: string[];
+  likeCount: number;
+  commentCount: number;
+  bookmarkCount: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PublicComment {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorPhoto?: string;
+  content: string;
+  createdAt?: unknown;
+}
+
+export interface FriendRequest {
+  id: string;
+  fromUid: string;
+  fromName: string;
+  fromPhoto?: string;
+  fromPhotoURL?: string;
+  toUid: string;
+  toName: string;
+  toPhoto?: string;
+  toPhotoURL?: string;
+  status: 'pending' | 'accepted' | 'declined';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Friendship {
+  id: string; // sorted `${uidA}_${uidB}`
+  members: string[];
+  memberNames: Record<string, string>;
+  memberPhotos?: Record<string, string>;
+  createdAt?: unknown;
+}
+
+export interface FollowRecord {
+  id: string; // `${followerId}_${targetId}`
+  followerId: string;
+  targetId: string;
+  createdAt?: unknown;
+}
+
+export interface CommunityGroup {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  visibility: 'public' | 'private';
+  coverUrl?: string;
+  creatorId: string;
+  adminIds: string[];
+  moderatorIds: string[];
+  tags?: string[];
+  memberCount: number;
+  postCount: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface GroupMember {
+  id: string; // uid
+  uid?: string;
+  userId: string;
+  displayName: string;
+  photoURL?: string;
+  role: 'admin' | 'moderator' | 'member';
+  status: 'active' | 'invited';
+  joinedAt?: unknown;
+}
+
+export interface GroupPost {
+  id: string;
+  groupId: string;
+  authorId: string;
+  authorName: string;
+  authorPhoto?: string;
+  title?: string;
+  content: string;
+  mediaUrl?: string;
+  pinned: boolean;
+  reactionCount: number;
+  commentCount: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type StoryAudience = 'public' | 'friends' | 'selected' | 'private';
+
+export interface StoryItem {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorPhoto?: string;
+  kind: 'photo' | 'video' | 'text' | 'journal';
+  mediaUrl?: string;
+  caption?: string;
+  textContent?: string;
+  sticker?: string;
+  backgroundColor?: string;
+  bgGradient?: string;
+  audience: StoryAudience;
+  allowedUserIds?: string[];
+  archived: boolean;
+  isHighlight: boolean;
+  highlightTitle?: string;
+  reactionCount: number;
+  expiresAtMs: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface StoryReply {
+  id: string;
+  senderId: string;
+  senderName: string;
+  content: string;
+  createdAt?: unknown;
+}
+
+export interface JournalBookmark {
+  id: string; // postId
+  ownerId: string;
+  postId: string;
+  title: string;
+  authorName: string;
+  category: string;
+  createdAt?: unknown;
+}
+
+export interface BlockedUser {
+  id: string; // blockedUid
+  ownerId: string;
+  blockedUid: string;
+  blockedName: string;
+  createdAt?: unknown;
+}
+
+export interface ModerationReport {
+  id: string;
+  reporterId: string;
+  targetType: 'journal' | 'comment' | 'user' | 'group' | 'group_post' | 'story';
+  targetId: string;
+  targetAuthorId?: string;
+  reason: string;
+  details?: string;
+  status: 'open' | 'reviewed';
+  createdAt?: unknown;
 }

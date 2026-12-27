@@ -439,3 +439,86 @@ export async function deleteCloudinaryMedia(params: {
     body: JSON.stringify(params),
   });
 }
+
+// ---------- Community AI Helpers ----------
+export async function sanitizeJournalForPublic(payload: {
+  title: string;
+  content: string;
+}): Promise<{
+  safeTitle: string;
+  safeContent: string;
+  summary: string;
+  category: string;
+  tags: string[];
+  redactionsMade: string[];
+}> {
+  return apiFetch('/api/ai/sanitize-journal-public', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function generateCommunityMeta(payload: {
+  text: string;
+  kind?: 'story' | 'journal' | 'group_post';
+}): Promise<{
+  caption: string;
+  summary: string;
+  category: string;
+  tags: string[];
+}> {
+  return apiFetch('/api/ai/community-meta', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function discoverCommunityByInterests(payload: {
+  interests: string[];
+  availableGroups: Array<{ id: string; name: string; category: string; description: string }>;
+  availableJournals: Array<{ id: string; title: string; category: string; summary: string }>;
+}): Promise<{
+  recommendedGroupIds: string[];
+  recommendedJournalIds: string[];
+  reasoning: string;
+}> {
+  return apiFetch('/api/ai/community-discover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function summarizeGroupDiscussion(payload: {
+  groupName: string;
+  posts: Array<{ authorName: string; content: string }>;
+}): Promise<{
+  summary: string;
+  keyTakeaways: string[];
+  tone: string;
+}> {
+  return apiFetch('/api/ai/summarize-discussion', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function generateCommunityHighlights(payload: {
+  journals: Array<{ title: string; category: string; summary: string; likeCount: number }>;
+  groupPosts?: Array<{ groupName: string; content: string }>;
+}): Promise<{
+  headline: string;
+  overview: string;
+  featuredThemes: string[];
+  highlights: string[];
+}> {
+  return apiFetch('/api/ai/community-highlights', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+

@@ -72,6 +72,7 @@ service cloud.firestore {
         && (!('accentColor' in data) || (data.accentColor is string && data.accentColor.size() <= 20))
         && (!('bgTint' in data) || data.bgTint in ['default', 'paper', 'soft', 'crisp'])
         && (!('fontStyle' in data) || data.fontStyle in ['serif', 'sans', 'editorial'])
+        && (!('customPaletteJson' in data) || (data.customPaletteJson is string && data.customPaletteJson.size() <= 8000))
         && (!('autoMemorySuggestions' in data) || data.autoMemorySuggestions is bool)
         && (!('autoRecapGeneration' in data) || data.autoRecapGeneration is bool)
         && (!('askBeforeSavingMemory' in data) || data.askBeforeSavingMemory is bool)
@@ -297,7 +298,7 @@ service cloud.firestore {
           && isValidId(userId) && isValidId(settingId)
           && isValidSettings(incoming(), userId)
           && incoming().keys().hasAll(['ownerId', 'appName', 'theme', 'personality', 'writingStyle', 'language', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'createdAt', 'updatedAt'])
-          && incoming().keys().hasOnly(['ownerId', 'appName', 'theme', 'personality', 'writingStyle', 'responseLength', 'customInstructions', 'language', 'ttsVoice', 'voiceSpeed', 'voiceTone', 'voiceAutoRecord', 'voiceAccessConsent', 'autoSpeakReplies', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'seasonMode', 'manualSeason', 'hemisphere', 'accentColor', 'bgTint', 'fontStyle', 'autoMemorySuggestions', 'autoRecapGeneration', 'askBeforeSavingMemory', 'memoryFrequency', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'appName', 'theme', 'personality', 'writingStyle', 'responseLength', 'customInstructions', 'language', 'ttsVoice', 'voiceSpeed', 'voiceTone', 'voiceAutoRecord', 'voiceAccessConsent', 'autoSpeakReplies', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'seasonMode', 'manualSeason', 'hemisphere', 'accentColor', 'bgTint', 'fontStyle', 'customPaletteJson', 'autoMemorySuggestions', 'autoRecapGeneration', 'askBeforeSavingMemory', 'memoryFrequency', 'createdAt', 'updatedAt'])
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerifiedOwner(userId)
@@ -306,7 +307,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['appName', 'theme', 'personality', 'writingStyle', 'responseLength', 'customInstructions', 'language', 'ttsVoice', 'voiceSpeed', 'voiceTone', 'voiceAutoRecord', 'voiceAccessConsent', 'autoSpeakReplies', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'seasonMode', 'manualSeason', 'hemisphere', 'accentColor', 'bgTint', 'fontStyle', 'autoMemorySuggestions', 'autoRecapGeneration', 'askBeforeSavingMemory', 'memoryFrequency', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['appName', 'theme', 'personality', 'writingStyle', 'responseLength', 'customInstructions', 'language', 'ttsVoice', 'voiceSpeed', 'voiceTone', 'voiceAutoRecord', 'voiceAccessConsent', 'autoSpeakReplies', 'notificationsEnabled', 'memoryEnabled', 'journalContextEnabled', 'seasonMode', 'manualSeason', 'hemisphere', 'accentColor', 'bgTint', 'fontStyle', 'customPaletteJson', 'autoMemorySuggestions', 'autoRecapGeneration', 'askBeforeSavingMemory', 'memoryFrequency', 'updatedAt']);
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(settingId);
       }
 
@@ -558,6 +559,328 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'journalIds', 'conversationIds', 'mediaIds', 'memoryIds', 'updatedAt']);
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(collectionId);
       }
+
+      // ---------- Private Community Bookmarks ----------
+      match /bookmarks/{bookmarkId} {
+        allow get: if isValidId(userId) && isValidId(bookmarkId) && isVerifiedOwner(userId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(bookmarkId)
+          && incoming().ownerId == userId
+          && incoming().postId is string && incoming().postId.size() <= 128
+          && incoming().title is string && incoming().title.size() <= 180
+          && incoming().authorName is string && incoming().authorName.size() <= 120
+          && incoming().category is string && incoming().category.size() <= 60
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(bookmarkId);
+      }
+
+      // ---------- Private Block List ----------
+      match /blocks/{blockedUid} {
+        allow get: if isValidId(userId) && isValidId(blockedUid) && isVerifiedOwner(userId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(blockedUid)
+          && blockedUid != userId
+          && incoming().ownerId == userId
+          && incoming().blockedUid == blockedUid
+          && incoming().blockedName is string && incoming().blockedName.size() <= 120
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(blockedUid);
+      }
+    }
+
+    // ================================================================
+    // COMMUNITY COLLECTIONS (Strictly separated from private user data)
+    // ================================================================
+
+    // ---------- Public Profiles (opt-in, never contains email/PII) ----------
+    match /publicProfiles/{profileId} {
+      allow get: if isVerifiedUser() && isValidId(profileId);
+      allow list: if isVerifiedUser() && (resource.data.isDiscoverable == true || resource.data.ownerId == request.auth.uid);
+      allow create: if isVerifiedOwner(profileId)
+        && isValidId(profileId)
+        && incoming().ownerId == profileId
+        && !('email' in incoming())
+        && incoming().displayName is string && incoming().displayName.size() >= 1 && incoming().displayName.size() <= 120
+        && (!('photoURL' in incoming()) || (incoming().photoURL is string && incoming().photoURL.size() <= 1000))
+        && (!('bio' in incoming()) || (incoming().bio is string && incoming().bio.size() <= 500))
+        && (!('interests' in incoming()) || isBoundedStringList(incoming().interests, 15))
+        && incoming().isDiscoverable is bool
+        && incoming().allowFriendRequests is bool
+        && incoming().showActivityToFriends is bool
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(profileId)
+        && isValidId(profileId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && !('email' in incoming())
+        && incoming().displayName is string && incoming().displayName.size() >= 1 && incoming().displayName.size() <= 120
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerifiedOwner(profileId) && isValidId(profileId);
+    }
+
+    // ---------- Public Journals ----------
+    match /publicJournals/{postId} {
+      allow get, list: if isVerifiedUser();
+      allow create: if isVerifiedUser()
+        && isValidId(postId)
+        && incoming().authorId == request.auth.uid
+        && incoming().authorName is string && incoming().authorName.size() >= 1 && incoming().authorName.size() <= 120
+        && incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 180
+        && incoming().content is string && incoming().content.size() >= 1 && incoming().content.size() <= 50000
+        && (!('summary' in incoming()) || (incoming().summary is string && incoming().summary.size() <= 800))
+        && incoming().category is string && incoming().category.size() >= 1 && incoming().category.size() <= 60
+        && (!('tags' in incoming()) || isBoundedStringList(incoming().tags, 12))
+        && (!('mediaUrls' in incoming()) || isBoundedStringList(incoming().mediaUrls, 10))
+        && incoming().likeCount is int && incoming().likeCount == 0
+        && incoming().commentCount is int && incoming().commentCount == 0
+        && incoming().bookmarkCount is int && incoming().bookmarkCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(postId)
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && (
+          (request.auth.uid == existing().authorId && incoming().updatedAt == request.time)
+          || incoming().diff(existing()).affectedKeys().hasOnly(['likeCount', 'commentCount', 'bookmarkCount', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(postId) && existing().authorId == request.auth.uid;
+
+      match /likes/{likerId} {
+        allow get, list: if isVerifiedUser();
+        allow create: if isVerifiedUser() && likerId == request.auth.uid && incoming().userId == request.auth.uid && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerifiedUser() && likerId == request.auth.uid;
+      }
+
+      match /comments/{commentId} {
+        allow get, list: if isVerifiedUser();
+        allow create: if isVerifiedUser()
+          && isValidId(commentId)
+          && incoming().authorId == request.auth.uid
+          && incoming().authorName is string && incoming().authorName.size() >= 1 && incoming().authorName.size() <= 120
+          && incoming().content is string && incoming().content.size() >= 1 && incoming().content.size() <= 2000
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerifiedUser() && (
+          existing().authorId == request.auth.uid
+          || get(/databases/$(database)/documents/publicJournals/$(postId)).data.authorId == request.auth.uid
+        );
+      }
+    }
+
+    // ---------- Friend Requests ----------
+    match /friendRequests/{requestId} {
+      allow get: if isVerifiedUser() && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+      allow list: if isVerifiedUser() && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(requestId)
+        && incoming().fromUid == request.auth.uid
+        && incoming().toUid is string && incoming().toUid != request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(requestId)
+        && incoming().fromUid == existing().fromUid
+        && incoming().toUid == existing().toUid
+        && existing().toUid == request.auth.uid
+        && incoming().status in ['accepted', 'declined']
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerifiedUser() && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+    }
+
+    // ---------- Friendships ----------
+    match /friendships/{pairId} {
+      allow get: if isVerifiedUser() && request.auth.uid in resource.data.members;
+      allow list: if isVerifiedUser() && request.auth.uid in resource.data.members;
+      allow create: if isVerifiedUser()
+        && isValidId(pairId)
+        && incoming().members is list
+        && incoming().members.size() == 2
+        && request.auth.uid in incoming().members
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && request.auth.uid in existing().members;
+    }
+
+    // ---------- Follows ----------
+    match /follows/{followId} {
+      allow get, list: if isVerifiedUser();
+      allow create: if isVerifiedUser()
+        && isValidId(followId)
+        && incoming().followerId == request.auth.uid
+        && incoming().targetId is string && incoming().targetId != request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && existing().followerId == request.auth.uid;
+    }
+
+    // ---------- Community Groups ----------
+    match /communityGroups/{groupId} {
+      function isGroupStaff() {
+        return request.auth.uid == resource.data.creatorId
+          || request.auth.uid in resource.data.adminIds
+          || request.auth.uid in resource.data.moderatorIds;
+      }
+      function isGroupStaffExisting() {
+        return request.auth.uid == existing().creatorId
+          || request.auth.uid in existing().adminIds
+          || request.auth.uid in existing().moderatorIds;
+      }
+      function isGroupMember() {
+        return exists(/databases/$(database)/documents/communityGroups/$(groupId)/members/$(request.auth.uid));
+      }
+
+      allow get: if isVerifiedUser() && (resource.data.visibility == 'public' || isGroupStaff() || isGroupMember());
+      allow list: if isVerifiedUser() && (resource.data.visibility == 'public' || request.auth.uid == resource.data.creatorId || request.auth.uid in resource.data.adminIds);
+      allow create: if isVerifiedUser()
+        && isValidId(groupId)
+        && incoming().creatorId == request.auth.uid
+        && request.auth.uid in incoming().adminIds
+        && incoming().name is string && incoming().name.size() >= 1 && incoming().name.size() <= 100
+        && incoming().description is string && incoming().description.size() <= 800
+        && incoming().category is string && incoming().category.size() <= 60
+        && incoming().visibility in ['public', 'private']
+        && incoming().memberCount is int && incoming().memberCount >= 1
+        && incoming().postCount is int && incoming().postCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && (
+        isGroupStaffExisting()
+        || incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'postCount', 'updatedAt'])
+      );
+      allow delete: if isVerifiedUser() && existing().creatorId == request.auth.uid;
+
+      match /members/{memberId} {
+        allow get, list: if isVerifiedUser();
+        allow create: if isVerifiedUser() && (
+          (memberId == request.auth.uid && incoming().role == 'member' && incoming().status == 'active')
+          || (memberId == request.auth.uid && get(/databases/$(database)/documents/communityGroups/$(groupId)).data.creatorId == request.auth.uid)
+          || request.auth.uid in get(/databases/$(database)/documents/communityGroups/$(groupId)).data.adminIds
+        );
+        allow update: if isVerifiedUser() && (
+          request.auth.uid in get(/databases/$(database)/documents/communityGroups/$(groupId)).data.adminIds
+          || (memberId == request.auth.uid && incoming().role == existing().role && incoming().status == 'active')
+        );
+        allow delete: if isVerifiedUser() && (
+          memberId == request.auth.uid
+          || request.auth.uid in get(/databases/$(database)/documents/communityGroups/$(groupId)).data.adminIds
+        );
+      }
+
+      match /posts/{postId} {
+        allow get, list: if isVerifiedUser();
+        allow create: if isVerifiedUser()
+          && isValidId(postId)
+          && incoming().authorId == request.auth.uid
+          && incoming().content is string && incoming().content.size() >= 1 && incoming().content.size() <= 6000
+          && incoming().pinned == false
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() && (
+          existing().authorId == request.auth.uid
+          || request.auth.uid in get(/databases/$(database)/documents/communityGroups/$(groupId)).data.adminIds
+          || request.auth.uid in get(/databases/$(database)/documents/communityGroups/$(groupId)).data.moderatorIds
+          || incoming().diff(existing()).affectedKeys().hasOnly(['reactionCount', 'commentCount', 'updatedAt'])
+        );
+        allow delete: if isVerifiedUser() && (
+          existing().authorId == request.auth.uid
+          || request.auth.uid in get(/databases/$(database)/documents/communityGroups/$(groupId)).data.adminIds
+          || request.auth.uid in get(/databases/$(database)/documents/communityGroups/$(groupId)).data.moderatorIds
+        );
+
+        match /comments/{commentId} {
+          allow get, list: if isVerifiedUser();
+          allow create: if isVerifiedUser()
+            && isValidId(commentId)
+            && incoming().authorId == request.auth.uid
+            && incoming().content is string && incoming().content.size() >= 1 && incoming().content.size() <= 2000
+            && incoming().createdAt == request.time;
+          allow update: if false;
+          allow delete: if isVerifiedUser() && (
+            existing().authorId == request.auth.uid
+            || request.auth.uid in get(/databases/$(database)/documents/communityGroups/$(groupId)).data.adminIds
+          );
+        }
+      }
+    }
+
+    // ---------- Stories (24h default expiry, audience-scoped) ----------
+    match /stories/{storyId} {
+      function canReadStory(data) {
+        return data.authorId == request.auth.uid
+          || data.audience == 'public'
+          || (data.audience == 'selected' && data.allowedUserIds is list && request.auth.uid in data.allowedUserIds)
+          || (data.audience == 'friends' && (
+            exists(/databases/$(database)/documents/friendships/$(request.auth.uid + '_' + data.authorId))
+            || exists(/databases/$(database)/documents/friendships/$(data.authorId + '_' + request.auth.uid))
+          ));
+      }
+      allow get: if isVerifiedUser() && canReadStory(resource.data);
+      allow list: if isVerifiedUser() && (
+        resource.data.audience == 'public'
+        || resource.data.authorId == request.auth.uid
+        || (resource.data.audience in ['selected', 'friends'] && resource.data.allowedUserIds is list && request.auth.uid in resource.data.allowedUserIds)
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(storyId)
+        && incoming().authorId == request.auth.uid
+        && incoming().kind in ['photo', 'video', 'text', 'journal']
+        && incoming().audience in ['public', 'friends', 'selected', 'private']
+        && incoming().archived is bool
+        && incoming().isHighlight is bool
+        && incoming().reactionCount == 0
+        && incoming().expiresAtMs is int
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && (
+        existing().authorId == request.auth.uid
+        || incoming().diff(existing()).affectedKeys().hasOnly(['reactionCount', 'updatedAt'])
+      );
+      allow delete: if isVerifiedUser() && existing().authorId == request.auth.uid;
+
+      match /reactions/{reactorId} {
+        allow get, list: if isVerifiedUser();
+        allow create, update: if isVerifiedUser() && reactorId == request.auth.uid && incoming().userId == request.auth.uid;
+        allow delete: if isVerifiedUser() && reactorId == request.auth.uid;
+      }
+
+      match /replies/{replyId} {
+        allow get, list: if isVerifiedUser() && (
+          resource.data.senderId == request.auth.uid
+          || get(/databases/$(database)/documents/stories/$(storyId)).data.authorId == request.auth.uid
+        );
+        allow create: if isVerifiedUser()
+          && isValidId(replyId)
+          && incoming().senderId == request.auth.uid
+          && incoming().content is string && incoming().content.size() >= 1 && incoming().content.size() <= 1000
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerifiedUser() && (
+          existing().senderId == request.auth.uid
+          || get(/databases/$(database)/documents/stories/$(storyId)).data.authorId == request.auth.uid
+        );
+      }
+    }
+
+    // ---------- Moderation Reports (reporter-private) ----------
+    match /reports/{reportId} {
+      allow get, list: if isVerifiedUser() && resource.data.reporterId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(reportId)
+        && incoming().reporterId == request.auth.uid
+        && incoming().targetType in ['journal', 'comment', 'user', 'group', 'group_post', 'story']
+        && incoming().targetId is string && incoming().targetId.size() <= 128
+        && incoming().reason is string && incoming().reason.size() >= 1 && incoming().reason.size() <= 120
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
   }
 }

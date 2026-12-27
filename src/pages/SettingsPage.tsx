@@ -17,6 +17,7 @@ import {
 import { ACCENT_PRESETS, computeResolvedTokens, SEASON_CONFIGS } from '../lib/theme';
 import { getSavedVoiceConsent, setLocalVoiceConsent } from '../components/VoiceInputButton';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { ColorStudioCard } from '../components/ColorStudioCard';
 import type {
   BgTintType,
   FontStyleType,
@@ -815,6 +816,9 @@ export function SettingsPage() {
           </button>
         </div>
       </form>
+
+      {/* Global Colour Palette Studio */}
+      <ColorStudioCard />
 
       {/* Memory Management */}
       <section className="rounded-2xl border border-[#E6E2DA] dark:border-[#2A302C] bg-white dark:bg-[#161917] p-6 space-y-4">

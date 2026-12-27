@@ -20,6 +20,7 @@ import { InsightsPage } from './pages/InsightsPage';
 import { RemindersPage } from './pages/RemindersPage';
 import { SearchPage } from './pages/SearchPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { CommunityPage } from './pages/CommunityPage';
 import type { NavSection } from './types';
 
 function AppShell() {
@@ -79,7 +80,7 @@ function AppShell() {
   }
 
   return (
-    <div className="relative min-h-screen flex bg-[#FAF9F6] dark:bg-[#0F1110] text-[#1C1917] dark:text-[#F3F2EE]">
+    <div className="solis-app-shell relative min-h-screen flex bg-[#FAF9F6] dark:bg-[#0F1110] text-[#1C1917] dark:text-[#F3F2EE]">
       <SeasonalBackdrop />
       <Sidebar
         active={section}
@@ -183,6 +184,7 @@ function AppShell() {
               {section === 'insights' && <InsightsPage />}
               {section === 'reminders' && <RemindersPage />}
               {section === 'search' && <SearchPage onNavigate={navigate} />}
+              {section === 'community' && <CommunityPage />}
               {section === 'settings' && <SettingsPage />}
             </motion.div>
           </AnimatePresence>

@@ -24,6 +24,7 @@ import {
   Settings,
   Sun,
   Trash2,
+  Users,
   Video,
   X,
 } from 'lucide-react';
@@ -41,6 +42,7 @@ export const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof Home
   { id: 'journal', label: 'Journal', icon: BookOpen, group: 'primary' },
   { id: 'video-diary', label: 'Video diary', icon: Video, group: 'primary' },
   { id: 'gallery', label: 'Gallery', icon: Images, group: 'primary' },
+  { id: 'community', label: 'Community', icon: Users, group: 'primary' },
   { id: 'moods', label: 'Moods', icon: Heart, group: 'reflect' },
   { id: 'memories', label: 'Memories', icon: Clock, group: 'reflect' },
   { id: 'insights', label: 'Insights', icon: BarChart3, group: 'reflect' },

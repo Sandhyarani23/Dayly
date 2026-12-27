@@ -38,7 +38,7 @@ interface DashboardPageProps {
 
 export function DashboardPage({ onNavigate }: DashboardPageProps) {
   const { user, profile } = useAuth();
-  const { journals, conversations, moods, media, reminders, refreshMoods } = useData();
+  const { journals, conversations, moods, media, reminders, memories, refreshMoods } = useData();
   const { showToast } = useToast();
 
   const today = todayISO();
@@ -76,12 +76,33 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
 
   // Selected calendar date details
   const selectedDayDetails = useMemo(() => {
+    const matchesTs = (val: unknown) => {
+      if (!val) return false;
+      if (typeof val === 'string' && val.startsWith(selectedDate)) return true;
+      let ms = 0;
+      if (typeof val === 'object' && val !== null) {
+        if ('toMillis' in val && typeof (val as { toMillis?: unknown }).toMillis === 'function') {
+          ms = (val as { toMillis: () => number }).toMillis();
+        } else if ('seconds' in val && typeof (val as { seconds?: unknown }).seconds === 'number') {
+          ms = (val as { seconds: number }).seconds * 1000;
+        }
+      } else if (typeof val === 'number') {
+        ms = val;
+      }
+      if (!ms || Number.isNaN(ms)) return false;
+      const d = new Date(ms);
+      const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      return iso === selectedDate;
+    };
     return {
       journals: journals.filter((j) => j.date === selectedDate),
+      conversations: conversations.filter((c) => c.dateKey === selectedDate || (!c.dateKey && matchesTs(c.updatedAt || c.createdAt))),
       moods: moods.filter((m) => m.date === selectedDate),
       media: media.filter((m) => m.date === selectedDate),
+      reminders: reminders.filter((r) => r.date === selectedDate),
+      memories: memories.filter((mem) => mem.date === selectedDate || (!mem.date && matchesTs(mem.createdAt))),
     };
-  }, [selectedDate, journals, moods, media]);
+  }, [selectedDate, journals, conversations, moods, media, reminders, memories]);
 
   // 7-day activity chart
   const weeklyData = useMemo(() => {
@@ -324,6 +345,9 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
             journals={journals}
             moods={moods}
             media={media}
+            conversations={conversations}
+            reminders={reminders}
+            memories={memories}
             selectedDate={selectedDate}
             onSelectDate={setSelectedDate}
           />
@@ -341,8 +365,11 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
             </div>
 
             {selectedDayDetails.journals.length === 0 &&
+            selectedDayDetails.conversations.length === 0 &&
             selectedDayDetails.moods.length === 0 &&
-            selectedDayDetails.media.length === 0 ? (
+            selectedDayDetails.media.length === 0 &&
+            selectedDayDetails.reminders.length === 0 &&
+            selectedDayDetails.memories.length === 0 ? (
               <p className="text-sm text-[#6E6A63] dark:text-[#9EA39C] py-3">
                 Nothing recorded for this date yet.
               </p>
@@ -361,11 +388,37 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
                     onClick={() => onNavigate('journal', { openJournalId: j.id })}
                     className="block w-full text-left py-2 border-t border-[#E6E2DA] dark:border-[#2A302C] hover:text-[#2F5D50] dark:hover:text-[#6BA894] transition-colors"
                   >
-                    <p className="font-medium truncate">{j.title}</p>
+                    <p className="font-medium truncate">Journal · {j.title}</p>
                     <p className="text-xs text-[#6E6A63] dark:text-[#9EA39C] line-clamp-1 mt-0.5">
                       {j.summary || j.content}
                     </p>
                   </button>
+                ))}
+                {selectedDayDetails.conversations.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => onNavigate('companion')}
+                    className="block w-full text-left py-2 border-t border-[#E6E2DA] dark:border-[#2A302C] hover:text-[#2F5D50] dark:hover:text-[#6BA894] transition-colors"
+                  >
+                    <p className="text-xs font-medium truncate">Chat · {c.title}</p>
+                    <p className="text-[11px] text-[#6E6A63] dark:text-[#9EA39C] line-clamp-1">
+                      {c.lastMessagePreview || `${c.messageCount || 0} messages`}
+                    </p>
+                  </button>
+                ))}
+                {selectedDayDetails.reminders.map((r) => (
+                  <div key={r.id} className="text-xs pt-2 border-t border-[#E6E2DA] dark:border-[#2A302C] flex items-center justify-between gap-2">
+                    <span className={r.completed ? 'line-through text-[#6E6A63]' : 'font-medium'}>
+                      Reminder · {r.title}
+                    </span>
+                    <span className="font-mono text-[10px] text-[#6E6A63] tabular-nums">{r.time}</span>
+                  </div>
+                ))}
+                {selectedDayDetails.memories.map((mem) => (
+                  <div key={mem.id} className="text-xs pt-2 border-t border-[#E6E2DA] dark:border-[#2A302C] text-[#6E6A63] dark:text-[#9EA39C]">
+                    Memory · <span className="text-[#1C1917] dark:text-[#F3F2EE]">{mem.content}</span>
+                  </div>
                 ))}
                 {selectedDayDetails.media.length > 0 && (
                   <p className="text-xs text-[#6E6A63] dark:text-[#9EA39C] pt-2 border-t border-[#E6E2DA] dark:border-[#2A302C]">

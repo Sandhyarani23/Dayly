@@ -18,6 +18,7 @@ import {
   History,
   MessageCircle,
   RotateCcw,
+  Globe,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
@@ -46,6 +47,7 @@ import { VoiceInputButton } from '../components/VoiceInputButton';
 import { InteractiveCalendar } from '../components/InteractiveCalendar';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { SafeImage } from '../components/SafeImage';
+import { PublishJournalModal } from '../components/PublishJournalModal';
 import type { JournalEntry, JournalRevision, MoodType } from '../types';
 
 interface JournalPageProps {
@@ -62,7 +64,7 @@ export function JournalPage({
   onOpenConversation,
 }: JournalPageProps) {
   const { user } = useAuth();
-  const { journals, conversations, moods, media, refreshJournals, refreshMedia } = useData();
+  const { journals, conversations, moods, media, reminders, memories, refreshJournals, refreshMedia } = useData();
   const { showToast } = useToast();
 
   const attachFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -99,6 +101,7 @@ export function JournalPage({
   const [revisions, setRevisions] = useState<JournalRevision[]>([]);
   const [selectedRevId, setSelectedRevId] = useState<string | null>(null);
   const [restoringRev, setRestoringRev] = useState(false);
+  const [publishOpen, setPublishOpen] = useState(false);
 
   const openNew = (defaultDate = todayISO()) => {
     setSelectedId(null);
@@ -556,6 +559,16 @@ export function JournalPage({
                   <span className="hidden sm:inline">Version history</span>
                 </button>
               )}
+              {selectedId && content.trim().length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setPublishOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#2F5D50]/40 dark:border-[#6BA894]/40 text-xs font-medium text-[#2F5D50] dark:text-[#6BA894] hover:bg-[#E6EFEC] dark:hover:bg-[#1C2E28]"
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Publish publicly</span>
+                </button>
+              )}
               {selectedId && (
                 <button
                   type="button"
@@ -875,6 +888,9 @@ export function JournalPage({
                   journals={journals}
                   moods={moods}
                   media={media}
+                  conversations={conversations}
+                  reminders={reminders}
+                  memories={memories}
                   selectedDate={filterDate || todayISO()}
                   onSelectDate={setFilterDate}
                 />
@@ -1197,6 +1213,21 @@ export function JournalPage({
           </div>
         </div>
       )}
+
+      <PublishJournalModal
+        open={publishOpen}
+        onClose={() => setPublishOpen(false)}
+        initialTitle={title}
+        initialContent={content}
+        initialTags={tagsInput
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean)}
+        initialMood={mood}
+        mediaUrls={attachedMedia
+          .map((m) => m.storageUrl || '')
+          .filter((u) => u.startsWith('https://'))}
+      />
     </div>
   );
 }

@@ -256,6 +256,9 @@ export async function updateUserSettings(
     if (updates.accentColor !== undefined) data.accentColor = clampStr(updates.accentColor, 20);
     if (updates.bgTint !== undefined) data.bgTint = updates.bgTint;
     if (updates.fontStyle !== undefined) data.fontStyle = updates.fontStyle;
+    if (updates.customPaletteJson !== undefined) {
+      data.customPaletteJson = clampStr(updates.customPaletteJson, 8000);
+    }
     if (updates.autoMemorySuggestions !== undefined) data.autoMemorySuggestions = Boolean(updates.autoMemorySuggestions);
     if (updates.autoRecapGeneration !== undefined) data.autoRecapGeneration = Boolean(updates.autoRecapGeneration);
     if (updates.askBeforeSavingMemory !== undefined) data.askBeforeSavingMemory = Boolean(updates.askBeforeSavingMemory);

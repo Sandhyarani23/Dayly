@@ -1813,6 +1813,265 @@ ${JSON.stringify(mediaTitles, null, 2)}`,
   }
 });
 
+// ---------- AI Community Endpoints (NEVER auto-publish; strictly user-confirmed) ----------
+
+// 1. Create a privacy-safe public draft from a private journal entry
+app.post('/api/ai/sanitize-journal-public', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const schema = z.object({
+    title: z.string().min(1).max(180),
+    content: z.string().min(1).max(20000),
+    mood: z.string().max(40).optional(),
+    preserveVoice: z.boolean().optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please provide a journal title and content to prepare for sharing.' });
+    return;
+  }
+
+  try {
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Help the user create a safe, shareable PUBLIC version of their private journal entry.
+PRIVACY RULES (CRITICAL):
+- Remove or generalize any private identifiers: phone numbers, email addresses, street addresses, account numbers, medical IDs, passwords, license plates, or workplace secrets.
+- Replace specific real full names of third parties with general roles (e.g., "a close friend", "my colleague", "a family member") unless clearly a public figure.
+- Preserve the user's authentic emotional meaning, warmth, and first-person voice without inventing new facts or events.
+- Do not sound sanitized or robotic—make it read naturally like a thoughtful personal essay.
+- List concisely in "redactions" what types of private details were removed or generalized (empty array if none found).
+
+Original Title: ${parsed.data.title}
+Mood: ${parsed.data.mood || 'unspecified'}
+Original Entry:
+${parsed.data.content}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              content: { type: 'string' },
+              summary: { type: 'string' },
+              category: { type: 'string' },
+              tags: { type: 'array', items: { type: 'string' } },
+              redactions: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['title', 'content', 'summary', 'category', 'tags', 'redactions'],
+          },
+        },
+      })
+    );
+    res.json(extractJsonFromText(interaction.output_text));
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+
+// 2. Suggest captions, summaries, tags & categories for a journal or story
+app.post('/api/ai/community-meta', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const schema = z.object({
+    title: z.string().max(180).optional(),
+    content: z.string().min(1).max(12000),
+    target: z.enum(['journal', 'story', 'group_post']).default('journal'),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Provide content to generate suggestions.' });
+    return;
+  }
+
+  try {
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Generate warm, authentic community publishing metadata for this ${parsed.data.target}.
+Allowed categories: Reflection, Mindfulness, Gratitude, Growth, Creativity, Relationships, Wellness, Travel & Moments, Daily Life.
+Do not invent facts beyond what is written. Keep caption concise (1-2 sentences) and tags lowercase without # symbols (max 5).
+
+Title: ${parsed.data.title || '(none)'}
+Content:
+${parsed.data.content}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              caption: { type: 'string' },
+              summary: { type: 'string' },
+              category: { type: 'string' },
+              tags: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['caption', 'summary', 'category', 'tags'],
+          },
+        },
+      })
+    );
+    res.json(extractJsonFromText(interaction.output_text));
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+
+// 3. Suggest communities & public journal search themes based on user-chosen interests
+app.post('/api/ai/community-discover', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const schema = z.object({
+    interests: z.array(z.string().max(60)).max(20),
+    availableGroups: z
+      .array(z.object({ id: z.string(), name: z.string(), description: z.string().max(300), category: z.string() }))
+      .max(40)
+      .optional(),
+    availableCategories: z.array(z.string()).max(20).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success || parsed.data.interests.length === 0) {
+    res.status(400).json({ error: 'Share at least one interest so Solis can suggest communities.' });
+    return;
+  }
+
+  try {
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Based ONLY on the interests the user explicitly chose to share below, recommend matching communities from the provided list, suggest relevant journal discovery topics/categories, and suggest 3 gentle writing prompts for public journaling.
+NEVER invent fake group IDs. Only include group IDs that appear verbatim in availableGroups.
+
+Shared interests: ${parsed.data.interests.join(', ')}
+Available groups: ${JSON.stringify(parsed.data.availableGroups || [])}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              recommendedGroupIds: { type: 'array', items: { type: 'string' } },
+              suggestedCategories: { type: 'array', items: { type: 'string' } },
+              discoveryKeywords: { type: 'array', items: { type: 'string' } },
+              journalIdeas: { type: 'array', items: { type: 'string' } },
+              reason: { type: 'string' },
+            },
+            required: ['recommendedGroupIds', 'suggestedCategories', 'discoveryKeywords', 'journalIdeas', 'reason'],
+          },
+        },
+      })
+    );
+    res.json(extractJsonFromText(interaction.output_text));
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+
+// 4. Summarize a community group discussion (post + comments)
+app.post('/api/ai/summarize-discussion', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const schema = z.object({
+    postTitle: z.string().max(180).optional(),
+    postContent: z.string().min(1).max(6000),
+    comments: z
+      .array(z.object({ authorName: z.string().max(80), content: z.string().max(2000) }))
+      .max(60),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Provide a discussion post and comments to summarize.' });
+    return;
+  }
+
+  try {
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Summarize this community discussion concisely and warmly. Only reference points actually made in the post and comments.
+
+Post: ${parsed.data.postTitle ? `${parsed.data.postTitle}\n` : ''}${parsed.data.postContent}
+
+Comments:
+${parsed.data.comments.map((c) => `- ${c.authorName}: ${c.content}`).join('\n') || '(No comments yet.)'}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              summary: { type: 'string' },
+              keyThemes: { type: 'array', items: { type: 'string' } },
+              openQuestions: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['summary', 'keyThemes', 'openQuestions'],
+          },
+        },
+      })
+    );
+    res.json(extractJsonFromText(interaction.output_text));
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+
+// 5. Generate weekly community highlights from public posts only
+app.post('/api/ai/community-highlights', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const schema = z.object({
+    posts: z
+      .array(
+        z.object({
+          title: z.string().max(180),
+          authorName: z.string().max(80),
+          category: z.string().max(60),
+          excerpt: z.string().max(500),
+          likeCount: z.number().optional(),
+        })
+      )
+      .min(1)
+      .max(30),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'There are not enough public community posts to summarize yet.' });
+    return;
+  }
+
+  try {
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Write an uplifting, grounded weekly community digest highlighting ONLY the public journal posts listed below. Never invent posts, authors, or statistics.
+
+Public posts:
+${JSON.stringify(parsed.data.posts, null, 2)}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              headline: { type: 'string' },
+              overview: { type: 'string' },
+              topThemes: { type: 'array', items: { type: 'string' } },
+              notableMoments: { type: 'array', items: { type: 'string' } },
+              communityPrompt: { type: 'string' },
+            },
+            required: ['headline', 'overview', 'topThemes', 'notableMoments', 'communityPrompt'],
+          },
+        },
+      })
+    );
+    res.json(extractJsonFromText(interaction.output_text));
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+
 // Supported real-time voice companion voices & model availability
 app.get('/api/voice/voices', requireAuth, async (_req: AuthenticatedRequest, res: Response) => {
   try {

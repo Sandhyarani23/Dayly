@@ -1,4 +1,4 @@
-import type { BgTintType, FontStyleType, SeasonMode, SeasonType, UserSettings } from '../types';
+import type { BgTintType, CustomColorPalette, FontStyleType, SeasonMode, SeasonType, UserSettings } from '../types';
 
 export interface SeasonPalette {
   id: SeasonType;
@@ -273,6 +273,360 @@ export function computeContrastInk(hex: string): string {
   return lum > 0.62 ? '#141312' : '#FFFFFF';
 }
 
+export interface PalettePreset {
+  id: string;
+  name: string;
+  tagline: string;
+  isDark: boolean;
+  colors: {
+    bg: string;
+    surface: string;
+    inset: string;
+    border: string;
+    ink: string;
+    muted: string;
+    accent: string;
+    sidebarBg: string;
+    navActiveBg: string;
+    iconColor: string;
+    buttonBg: string;
+    buttonText: string;
+    calendarHighlight: string;
+    gradientEnabled?: boolean;
+    gradientFrom?: string;
+    gradientTo?: string;
+  };
+}
+
+export const FULL_PALETTE_PRESETS: PalettePreset[] = [
+  {
+    id: 'classic-sage',
+    name: 'Classic Sage',
+    tagline: 'Calm warm paper & botanical sage',
+    isDark: false,
+    colors: {
+      bg: '#FAF9F6',
+      surface: '#FFFFFF',
+      inset: '#F2F0EB',
+      border: '#E6E2DA',
+      ink: '#1C1917',
+      muted: '#6E6A63',
+      accent: '#2F5D50',
+      sidebarBg: '#F5F3EE',
+      navActiveBg: '#E6EFEC',
+      iconColor: '#2F5D50',
+      buttonBg: '#2F5D50',
+      buttonText: '#FFFFFF',
+      calendarHighlight: '#B45309',
+    },
+  },
+  {
+    id: 'ocean-mist',
+    name: 'Ocean Mist',
+    tagline: 'Crisp coastal blue & airy slate',
+    isDark: false,
+    colors: {
+      bg: '#F2F7FA',
+      surface: '#FFFFFF',
+      inset: '#E5EFF5',
+      border: '#CEE0EB',
+      ink: '#14232E',
+      muted: '#536A7B',
+      accent: '#1E6091',
+      sidebarBg: '#EAF2F7',
+      navActiveBg: '#DCEBF5',
+      iconColor: '#1E6091',
+      buttonBg: '#1E6091',
+      buttonText: '#FFFFFF',
+      calendarHighlight: '#0E7490',
+      gradientEnabled: true,
+      gradientFrom: '#F2F7FA',
+      gradientTo: '#E8F3F1',
+    },
+  },
+  {
+    id: 'terracotta-paper',
+    name: 'Warm Terracotta',
+    tagline: 'Sun-baked clay & cozy parchment',
+    isDark: false,
+    colors: {
+      bg: '#FBF5F0',
+      surface: '#FFFFFF',
+      inset: '#F3E7DD',
+      border: '#E4D2C2',
+      ink: '#2A1D16',
+      muted: '#745D50',
+      accent: '#A1462A',
+      sidebarBg: '#F5ECE4',
+      navActiveBg: '#F2DDD2',
+      iconColor: '#A1462A',
+      buttonBg: '#A1462A',
+      buttonText: '#FFFFFF',
+      calendarHighlight: '#B4690E',
+    },
+  },
+  {
+    id: 'lavender-dawn',
+    name: 'Lavender Dawn',
+    tagline: 'Soft iris & whisper-light cream',
+    isDark: false,
+    colors: {
+      bg: '#F8F5FB',
+      surface: '#FFFFFF',
+      inset: '#EFE9F5',
+      border: '#E1D8EA',
+      ink: '#221C2B',
+      muted: '#6A617A',
+      accent: '#634A8E',
+      sidebarBg: '#F2ECF8',
+      navActiveBg: '#E7DDF2',
+      iconColor: '#634A8E',
+      buttonBg: '#634A8E',
+      buttonText: '#FFFFFF',
+      calendarHighlight: '#9F3E5D',
+      gradientEnabled: true,
+      gradientFrom: '#F8F5FB',
+      gradientTo: '#FBF2F6',
+    },
+  },
+  {
+    id: 'solar-cream',
+    name: 'Solar Cream',
+    tagline: 'Golden morning light & linen',
+    isDark: false,
+    colors: {
+      bg: '#FDF9F0',
+      surface: '#FFFFFF',
+      inset: '#F5EDDD',
+      border: '#E7DBC1',
+      ink: '#281F12',
+      muted: '#736249',
+      accent: '#9A5B0C',
+      sidebarBg: '#F8F1E4',
+      navActiveBg: '#F5E5C4',
+      iconColor: '#9A5B0C',
+      buttonBg: '#9A5B0C',
+      buttonText: '#FFFFFF',
+      calendarHighlight: '#B45309',
+    },
+  },
+  {
+    id: 'midnight-forest',
+    name: 'Midnight Forest',
+    tagline: 'Deep pine dusk & soft mint',
+    isDark: true,
+    colors: {
+      bg: '#0E1311',
+      surface: '#151B18',
+      inset: '#1E2723',
+      border: '#2B3631',
+      ink: '#F1F5F2',
+      muted: '#9AA8A1',
+      accent: '#6FB49D',
+      sidebarBg: '#121815',
+      navActiveBg: '#1E312A',
+      iconColor: '#6FB49D',
+      buttonBg: '#6FB49D',
+      buttonText: '#0B1210',
+      calendarHighlight: '#E0A458',
+    },
+  },
+  {
+    id: 'nordic-slate',
+    name: 'Nordic Slate',
+    tagline: 'Quiet midnight indigo & frost',
+    isDark: true,
+    colors: {
+      bg: '#0D1117',
+      surface: '#151B23',
+      inset: '#1E2632',
+      border: '#2D3746',
+      ink: '#ECF1F7',
+      muted: '#96A4B7',
+      accent: '#7CAEE0',
+      sidebarBg: '#11161D',
+      navActiveBg: '#1B2A3C',
+      iconColor: '#7CAEE0',
+      buttonBg: '#7CAEE0',
+      buttonText: '#0B1219',
+      calendarHighlight: '#C084FC',
+      gradientEnabled: true,
+      gradientFrom: '#0D1117',
+      gradientTo: '#131A26',
+    },
+  },
+  {
+    id: 'plum-dusk',
+    name: 'Plum Dusk',
+    tagline: 'Velvet twilight & soft rose gold',
+    isDark: true,
+    colors: {
+      bg: '#141016',
+      surface: '#1D1720',
+      inset: '#28202C',
+      border: '#382D3E',
+      ink: '#F5EFF7',
+      muted: '#AE9FB5',
+      accent: '#D291BC',
+      sidebarBg: '#18131B',
+      navActiveBg: '#2F2235',
+      iconColor: '#D291BC',
+      buttonBg: '#D291BC',
+      buttonText: '#1A111D',
+      calendarHighlight: '#F0B87F',
+    },
+  },
+];
+
+export function relativeLuminance(hex: string): number {
+  const rgb = hexToRgb(hex);
+  if (!rgb) return 0.5;
+  const toLinear = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * toLinear(rgb.r) + 0.7152 * toLinear(rgb.g) + 0.0722 * toLinear(rgb.b);
+}
+
+export function getContrastRatio(fg: string, bg: string): number {
+  const l1 = relativeLuminance(fg);
+  const l2 = relativeLuminance(bg);
+  const bright = Math.max(l1, l2);
+  const dark = Math.min(l1, l2);
+  return (bright + 0.05) / (dark + 0.05);
+}
+
+export function parseCustomPaletteJson(raw?: string | null): CustomColorPalette | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw) as CustomColorPalette;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function serializeCustomPalette(palette: CustomColorPalette | null): string {
+  if (!palette) return '';
+  try {
+    return JSON.stringify(palette);
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Extracts a harmonious color palette from an uploaded image locally using HTML5 Canvas.
+ * Runs 100% client-side with zero external dependencies or uploads.
+ */
+export async function extractPaletteFromImage(file: File): Promise<{
+  swatches: string[];
+  suggested: NonNullable<CustomColorPalette['savedPalettes']>[number]['colors'];
+}> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not read the selected image.'));
+      el.src = url;
+    });
+
+    const canvas = document.createElement('canvas');
+    const size = 64;
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas not available.');
+    ctx.drawImage(img, 0, 0, size, size);
+    const data = ctx.getImageData(0, 0, size, size).data;
+
+    // Quantize pixels into coarse buckets to find dominant colors
+    const buckets = new Map<string, { r: number; g: number; b: number; count: number; sat: number }>();
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const a = data[i + 3];
+      if (a < 180) continue;
+      const qr = Math.round(r / 24) * 24;
+      const qg = Math.round(g / 24) * 24;
+      const qb = Math.round(b / 24) * 24;
+      const key = `${qr},${qg},${qb}`;
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      const sat = max === 0 ? 0 : (max - min) / max;
+      const prev = buckets.get(key) || { r: 0, g: 0, b: 0, count: 0, sat: 0 };
+      prev.r += r;
+      prev.g += g;
+      prev.b += b;
+      prev.count += 1;
+      prev.sat = Math.max(prev.sat, sat);
+      buckets.set(key, prev);
+    }
+
+    const toHex = (r: number, g: number, b: number) =>
+      `#${[r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`;
+
+    const ranked = Array.from(buckets.values())
+      .map((entry) => ({
+        hex: toHex(entry.r / entry.count, entry.g / entry.count, entry.b / entry.count),
+        count: entry.count,
+        sat: entry.sat,
+        lum: relativeLuminance(toHex(entry.r / entry.count, entry.g / entry.count, entry.b / entry.count)),
+      }))
+      .sort((a, b) => b.count - a.count);
+
+    const swatches: string[] = [];
+    for (const c of ranked) {
+      if (swatches.length >= 6) break;
+      const tooClose = swatches.some((s) => {
+        const a1 = hexToRgb(s);
+        const a2 = hexToRgb(c.hex);
+        if (!a1 || !a2) return false;
+        return Math.abs(a1.r - a2.r) + Math.abs(a1.g - a2.g) + Math.abs(a1.b - a2.b) < 75;
+      });
+      if (!tooClose) swatches.push(c.hex);
+    }
+
+    const accentCandidate =
+      [...ranked].sort((a, b) => b.sat * Math.sqrt(b.count) - a.sat * Math.sqrt(a.count)).find((c) => c.lum > 0.06 && c.lum < 0.72) ||
+      ranked[0];
+
+    const accent = accentCandidate?.hex || '#2F5D50';
+    const bg = mixHex(accent, { r: 252, g: 251, b: 249 }, 0.92);
+    const sidebarBg = mixHex(accent, { r: 246, g: 244, b: 240 }, 0.86);
+    const inset = mixHex(accent, { r: 242, g: 240, b: 235 }, 0.84);
+    const border = mixHex(accent, { r: 226, g: 222, b: 214 }, 0.78);
+    const navActiveBg = mixHex(accent, { r: 255, g: 255, b: 255 }, 0.82);
+    const buttonText = computeContrastInk(accent);
+
+    return {
+      swatches: swatches.length > 0 ? swatches : [accent, bg, sidebarBg, border],
+      suggested: {
+        bg,
+        surface: '#FFFFFF',
+        inset,
+        border,
+        ink: '#1C1917',
+        muted: '#65615C',
+        accent,
+        sidebarBg,
+        navActiveBg,
+        iconColor: accent,
+        buttonBg: accent,
+        buttonText,
+        calendarHighlight: swatches[1] || accent,
+        gradientEnabled: true,
+        gradientFrom: bg,
+        gradientTo: mixHex(swatches[1] || accent, { r: 255, g: 255, b: 255 }, 0.9),
+      },
+    };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 export function computeResolvedTokens(
   settings: Partial<UserSettings>,
   isDark: boolean
@@ -313,7 +667,10 @@ export function computeResolvedTokens(
     }
   }
 
-  const customAccent = settings.accentColor && hexToRgb(settings.accentColor) ? settings.accentColor : '';
+  const palette = parseCustomPaletteJson(settings.customPaletteJson);
+  const validHex = (val?: string) => (val && hexToRgb(val) ? val : '');
+
+  const customAccent = validHex(palette?.accent) || validHex(settings.accentColor);
   const accent = customAccent || base.accent;
   const accentHover = customAccent
     ? mixHex(customAccent, isDark ? { r: 255, g: 255, b: 255 } : { r: 0, g: 0, b: 0 }, 0.16)
@@ -323,15 +680,44 @@ export function computeResolvedTokens(
     : base.accentSoft;
   const accentInk = customAccent ? computeContrastInk(customAccent) : base.accentInk;
 
+  const finalBg = validHex(palette?.bg) || bg;
+  const finalSurface = validHex(palette?.surface) || base.surface;
+  const finalInset = validHex(palette?.inset) || inset;
+  const finalBorder = validHex(palette?.border) || base.border;
+  const finalInk = validHex(palette?.ink) || base.ink;
+  const finalMuted = validHex(palette?.muted) || base.muted;
+  const sidebarBg = validHex(palette?.sidebarBg) || finalInset;
+  const navActiveBg = validHex(palette?.navActiveBg) || accentSoft;
+  const iconColor = validHex(palette?.iconColor) || accent;
+  const buttonBg = validHex(palette?.buttonBg) || accent;
+  const buttonText = validHex(palette?.buttonText) || computeContrastInk(buttonBg);
+  const calendarHighlight = validHex(palette?.calendarHighlight) || accent;
+  const gradientEnabled = Boolean(palette?.gradientEnabled && validHex(palette?.gradientFrom) && validHex(palette?.gradientTo));
+  const bgGradient = gradientEnabled
+    ? `linear-gradient(135deg, ${palette!.gradientFrom} 0%, ${palette!.gradientTo} 100%)`
+    : 'none';
+
   return {
     activeSeason,
     ...base,
-    bg,
-    inset,
+    bg: finalBg,
+    surface: finalSurface,
+    inset: finalInset,
+    border: finalBorder,
+    ink: finalInk,
+    muted: finalMuted,
     accent,
     accentHover,
     accentSoft,
     accentInk,
+    sidebarBg,
+    navActiveBg,
+    iconColor,
+    buttonBg,
+    buttonText,
+    calendarHighlight,
+    gradientEnabled,
+    bgGradient,
     fontStyle: (settings.fontStyle || 'serif') as FontStyleType,
   };
 }
@@ -354,6 +740,7 @@ export function applyAppTheme(settings: Partial<UserSettings>) {
   }
   root.setAttribute('data-bg-tint', settings.bgTint || 'default');
   root.setAttribute('data-font-style', tokens.fontStyle);
+  root.setAttribute('data-has-gradient', tokens.gradientEnabled ? 'true' : 'false');
 
   root.style.setProperty('--solis-bg', tokens.bg);
   root.style.setProperty('--solis-surface', tokens.surface);
@@ -365,6 +752,13 @@ export function applyAppTheme(settings: Partial<UserSettings>) {
   root.style.setProperty('--solis-accent-hover', tokens.accentHover);
   root.style.setProperty('--solis-accent-soft', tokens.accentSoft);
   root.style.setProperty('--solis-accent-ink', tokens.accentInk);
+  root.style.setProperty('--solis-sidebar-bg', tokens.sidebarBg);
+  root.style.setProperty('--solis-nav-active', tokens.navActiveBg);
+  root.style.setProperty('--solis-icon', tokens.iconColor);
+  root.style.setProperty('--solis-btn-bg', tokens.buttonBg);
+  root.style.setProperty('--solis-btn-ink', tokens.buttonText);
+  root.style.setProperty('--solis-cal-highlight', tokens.calendarHighlight);
+  root.style.setProperty('--solis-bg-gradient', tokens.bgGradient);
   root.style.setProperty('--solis-glow', tokens.glow);
 
   try {
@@ -378,6 +772,7 @@ export function applyAppTheme(settings: Partial<UserSettings>) {
         accentColor: settings.accentColor || '',
         bgTint: settings.bgTint || 'default',
         fontStyle: settings.fontStyle || 'serif',
+        customPaletteJson: settings.customPaletteJson || '',
       })
     );
   } catch {

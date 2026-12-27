@@ -40,6 +40,13 @@
   --solis-accent-hover: #254b40;
   --solis-accent-soft: #e6efec;
   --solis-accent-ink: #ffffff;
+  --solis-sidebar-bg: #f5f3ee;
+  --solis-nav-active: #e6efec;
+  --solis-icon: #2f5d50;
+  --solis-btn-bg: #2f5d50;
+  --solis-btn-ink: #ffffff;
+  --solis-cal-highlight: #b45309;
+  --solis-bg-gradient: none;
   --solis-glow: rgba(47, 93, 80, 0.08);
 }
 
@@ -54,6 +61,13 @@
   --solis-accent-hover: #82baa7;
   --solis-accent-soft: #1c2e28;
   --solis-accent-ink: #0f1110;
+  --solis-sidebar-bg: #161917;
+  --solis-nav-active: #1c2e28;
+  --solis-icon: #6ba894;
+  --solis-btn-bg: #6ba894;
+  --solis-btn-ink: #0f1110;
+  --solis-cal-highlight: #e0a458;
+  --solis-bg-gradient: none;
   --solis-glow: rgba(107, 168, 148, 0.08);
 }
 
@@ -107,34 +121,48 @@
    Maps Solis's existing design-token utility classes to live CSS variables
    so Winter / Spring / Summer / Autumn and custom accents apply across every page. */
 .bg-\[\#FAF9F6\] { background-color: var(--solis-bg); }
+html[data-has-gradient="true"] body,
+html[data-has-gradient="true"] .solis-app-shell { background-image: var(--solis-bg-gradient); background-attachment: fixed; }
 .bg-\[\#FAF9F6\]\/95 { background-color: color-mix(in srgb, var(--solis-bg) 95%, transparent); }
 .bg-\[\#FFFFFF\], .bg-white { background-color: var(--solis-surface); }
-.bg-\[\#F2F0EB\], .bg-\[\#F5F3EE\] { background-color: var(--solis-inset); }
+.bg-\[\#F2F0EB\] { background-color: var(--solis-inset); }
+.bg-\[\#F5F3EE\] { background-color: var(--solis-sidebar-bg); }
 .hover\:bg-\[\#F2F0EB\]:hover, .hover\:bg-\[\#F5F3EE\]:hover { background-color: var(--solis-inset); }
 .border-\[\#E6E2DA\] { border-color: var(--solis-border); }
 .text-\[\#1C1917\] { color: var(--solis-ink); }
 .text-\[\#6E6A63\] { color: var(--solis-muted); }
-.bg-\[\#2F5D50\] { background-color: var(--solis-accent); color: var(--solis-accent-ink); }
+.bg-\[\#2F5D50\] { background-color: var(--solis-btn-bg); color: var(--solis-btn-ink); }
 .hover\:bg-\[\#254B40\]:hover { background-color: var(--solis-accent-hover); }
-.text-\[\#2F5D50\] { color: var(--solis-accent); }
+.text-\[\#2F5D50\] { color: var(--solis-icon); }
 .border-\[\#2F5D50\] { border-color: var(--solis-accent); }
-.bg-\[\#E6EFEC\] { background-color: var(--solis-accent-soft); }
-.hover\:bg-\[\#E6EFEC\]:hover { background-color: var(--solis-accent-soft); }
+.bg-\[\#E6EFEC\] { background-color: var(--solis-nav-active); }
+.hover\:bg-\[\#E6EFEC\]:hover { background-color: var(--solis-nav-active); }
 
 .dark .dark\:bg-\[\#0F1110\] { background-color: var(--solis-bg); }
 .dark .dark\:bg-\[\#0F1110\]\/95 { background-color: color-mix(in srgb, var(--solis-bg) 95%, transparent); }
 .dark .dark\:bg-\[\#161917\] { background-color: var(--solis-surface); }
 .dark .dark\:bg-\[\#1F2421\] { background-color: var(--solis-inset); }
+.dark aside .dark\:bg-\[\#161917\] { background-color: var(--solis-sidebar-bg); }
 .dark .dark\:hover\:bg-\[\#1F2421\]:hover { background-color: var(--solis-inset); }
 .dark .dark\:border-\[\#2A302C\] { border-color: var(--solis-border); }
 .dark .dark\:text-\[\#F3F2EE\] { color: var(--solis-ink); }
 .dark .dark\:text-\[\#9EA39C\] { color: var(--solis-muted); }
-.dark .dark\:bg-\[\#6BA894\] { background-color: var(--solis-accent); color: var(--solis-accent-ink); }
+.dark .dark\:bg-\[\#6BA894\] { background-color: var(--solis-btn-bg); color: var(--solis-btn-ink); }
 .dark .dark\:hover\:bg-\[\#82BAA7\]:hover { background-color: var(--solis-accent-hover); }
-.dark .dark\:text-\[\#6BA894\] { color: var(--solis-accent); }
+.dark .dark\:text-\[\#6BA894\] { color: var(--solis-icon); }
 .dark .dark\:border-\[\#6BA894\] { border-color: var(--solis-accent); }
-.dark .dark\:bg-\[\#1C2E28\] { background-color: var(--solis-accent-soft); }
-.dark .dark\:hover\:bg-\[\#1C2E28\]:hover { background-color: var(--solis-accent-soft); }
+.dark .dark\:bg-\[\#1C2E28\] { background-color: var(--solis-nav-active); }
+.dark .dark\:hover\:bg-\[\#1C2E28\]:hover { background-color: var(--solis-nav-active); }
+
+/* Harmonize Lucide icons cleanly with theme icon color without hurting filled buttons or alert icons */
+svg.lucide.text-\[\#2F5D50\],
+.dark svg.lucide.dark\:text-\[\#6BA894\] {
+  color: var(--solis-icon);
+}
+button.bg-\[\#2F5D50\] svg.lucide,
+.dark button.dark\:bg-\[\#6BA894\] svg.lucide {
+  color: var(--solis-btn-ink);
+}
 
 /* Subtle seasonal background animations */
 @keyframes seasonalDrift {
