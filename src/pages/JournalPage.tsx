@@ -48,6 +48,7 @@ import { InteractiveCalendar } from '../components/InteractiveCalendar';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { SafeImage } from '../components/SafeImage';
 import { PublishJournalModal } from '../components/PublishJournalModal';
+import { SendToVaultButton } from '../components/vault/SendToVaultButton';
 import type { JournalEntry, JournalRevision, MoodType } from '../types';
 
 interface JournalPageProps {
@@ -569,6 +570,22 @@ export function JournalPage({
                   <span className="hidden sm:inline">Publish publicly</span>
                 </button>
               )}
+              {selectedId && (() => {
+                const found = journals.find((j) => j.id === selectedId);
+                if (!found) return null;
+                return (
+                  <SendToVaultButton
+                    target={{ type: 'journal', item: found }}
+                    label="Vault"
+                    onMoved={async () => {
+                      await refreshJournals();
+                      setSelectedId(null);
+                      setTitle('');
+                      setContent('');
+                    }}
+                  />
+                );
+              })()}
               {selectedId && (
                 <button
                   type="button"

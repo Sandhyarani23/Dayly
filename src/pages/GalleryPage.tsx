@@ -23,6 +23,7 @@ import { formatBytes, formatDateShort, todayISO } from '../lib/constants';
 import { safeId } from '../lib/validation';
 import { SafeImage } from '../components/SafeImage';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { SendToVaultButton } from '../components/vault/SendToVaultButton';
 import type { MediaItem } from '../types';
 
 interface GalleryPageProps {
@@ -610,25 +611,39 @@ export function GalleryPage({ onOpenMemories }: GalleryPageProps) {
                   {lightbox.date} · {formatBytes(lightbox.sizeBytes)}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  if (!user) return;
-                  try {
-                    const nextMem = !lightbox.isMemory;
-                    await updateMediaItemFields(user.uid, lightbox.id, { isMemory: nextMem });
-                    setLightbox({ ...lightbox, isMemory: nextMem });
+              <div className="flex items-center gap-2">
+                <SendToVaultButton
+                  target={{
+                    type: 'media',
+                    item: lightbox,
+                    vaultKind: lightbox.type === 'photo' ? 'photo' : 'video',
+                  }}
+                  label="Vault"
+                  onMoved={async () => {
+                    setLightbox(null);
                     await refreshMedia();
-                    showToast(nextMem ? 'Saved to Memories.' : 'Removed from Memories.', 'success');
-                  } catch (err) {
-                    showToast(getUserFriendlyError(err), 'error');
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-medium"
-              >
-                <Bookmark className={`w-3.5 h-3.5 ${lightbox.isMemory ? 'fill-current' : ''}`} />
-                {lightbox.isMemory ? 'In Memories' : 'Save to Memories'}
-              </button>
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!user) return;
+                    try {
+                      const nextMem = !lightbox.isMemory;
+                      await updateMediaItemFields(user.uid, lightbox.id, { isMemory: nextMem });
+                      setLightbox({ ...lightbox, isMemory: nextMem });
+                      await refreshMedia();
+                      showToast(nextMem ? 'Saved to Memories.' : 'Removed from Memories.', 'success');
+                    } catch (err) {
+                      showToast(getUserFriendlyError(err), 'error');
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-medium"
+                >
+                  <Bookmark className={`w-3.5 h-3.5 ${lightbox.isMemory ? 'fill-current' : ''}`} />
+                  {lightbox.isMemory ? 'In Memories' : 'Save to Memories'}
+                </button>
+              </div>
             </div>
           </div>
         </div>

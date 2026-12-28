@@ -420,7 +420,7 @@ export async function getMediaStorageStatus(): Promise<MediaStorageStatus> {
 
 export async function requestCloudinaryUploadSignature(params: {
   mediaId: string;
-  mediaType: 'photo' | 'video' | 'audio';
+  mediaType: 'photo' | 'video' | 'audio' | 'vault';
 }): Promise<CloudinarySignedUpload> {
   return apiFetch('/api/media/sign-upload', {
     method: 'POST',

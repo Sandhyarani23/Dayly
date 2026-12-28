@@ -51,6 +51,7 @@ import {
 import { safeId } from '../lib/validation';
 import { SafeImage } from '../components/SafeImage';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { SendToVaultButton } from '../components/vault/SendToVaultButton';
 import type { MediaItem, MoodType } from '../types';
 
 interface VideoDiaryPageProps {
@@ -997,6 +998,14 @@ export function VideoDiaryPage({ onOpenJournal, onOpenMemories }: VideoDiaryPage
                       <Pencil className="w-3.5 h-3.5" />
                       Continue Editing
                     </button>
+                    <SendToVaultButton
+                      target={{ type: 'media', item: selectedVideo, vaultKind: 'video-diary' }}
+                      label="Vault"
+                      onMoved={async () => {
+                        setSelectedVideo(null);
+                        await refreshMedia();
+                      }}
+                    />
                   </div>
 
                   {selectedVideo.processingStatus === 'error' && selectedVideo.storageUrl && (

@@ -62,6 +62,7 @@ import {
 } from '../lib/api';
 import { parseChatThemeJson, serializeChatTheme } from '../lib/chatThemes';
 import { ChatThemeModal } from '../components/ChatThemeModal';
+import { SendToVaultButton } from '../components/vault/SendToVaultButton';
 import { uploadUserMedia } from '../lib/mediaStorage';
 import { safeId } from '../lib/validation';
 import {
@@ -1417,16 +1418,26 @@ export function CompanionPage({
               <SlidersHorizontal className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Customize</span>
             </button>
-            {activeConvId && (
-              <button
-                type="button"
-                onClick={() => setDeleteTargetId(activeConvId)}
-                aria-label="Delete current conversation"
-                title="Delete conversation"
-                className="p-1.5 rounded-lg border border-[#FECACA] dark:border-[#5B2127] text-[#9F1239] dark:text-[#FCA5A5] hover:bg-[#FFF5F5] dark:hover:bg-[#2A1517] transition-colors"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
+            {activeConvId && activeConv && (
+              <>
+                <SendToVaultButton
+                  target={{ type: 'conversation', item: activeConv }}
+                  compact
+                  onMoved={async () => {
+                    await refreshConversations();
+                    setActiveConvId(null);
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => setDeleteTargetId(activeConvId)}
+                  aria-label="Delete current conversation"
+                  title="Delete conversation"
+                  className="p-1.5 rounded-lg border border-[#FECACA] dark:border-[#5B2127] text-[#9F1239] dark:text-[#FCA5A5] hover:bg-[#FFF5F5] dark:hover:bg-[#2A1517] transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </>
             )}
             <button
               type="button"

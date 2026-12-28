@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 
-export type MediaKind = 'photo' | 'video' | 'audio';
+export type MediaKind = 'photo' | 'video' | 'audio' | 'vault';
 export type CloudinaryResourceType = 'image' | 'video' | 'raw';
 
 const ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -121,6 +121,7 @@ export function isCloudinaryConfigured(): boolean {
 
 export function mediaKindToResourceType(kind: MediaKind): CloudinaryResourceType {
   if (kind === 'photo') return 'image';
+  if (kind === 'vault') return 'raw';
   // Cloudinary serves both video and audio under resource_type "video" with streaming & duration metadata.
   return 'video';
 }

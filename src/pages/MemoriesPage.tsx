@@ -47,6 +47,7 @@ import {
 import { ASSETS, formatDateShort, MOOD_MAP, todayISO } from '../lib/constants';
 import { SafeImage } from '../components/SafeImage';
 import { MemoryReelPlayer } from '../components/MemoryReelPlayer';
+import { SendToVaultButton } from '../components/vault/SendToVaultButton';
 import type { MemoryCategory, MemoryCollection, RecapItem } from '../types';
 
 type MemoriesTab =
@@ -1148,18 +1149,25 @@ export function MemoriesPage({
                       </p>
                       <p className="text-sm mt-0.5">{mem.content}</p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        if (!user) return;
-                        await deleteMemory(user.uid, mem.id);
-                        await refreshMemories();
-                        showToast('Memory removed.', 'info');
-                      }}
-                      className="p-1 text-[#6E6A63] hover:text-[#9F1239] shrink-0"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <SendToVaultButton
+                        target={{ type: 'memory', item: mem }}
+                        compact
+                        onMoved={() => void refreshMemories()}
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!user) return;
+                          await deleteMemory(user.uid, mem.id);
+                          await refreshMemories();
+                          showToast('Memory removed.', 'info');
+                        }}
+                        className="p-1 text-[#6E6A63] hover:text-[#9F1239] shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>

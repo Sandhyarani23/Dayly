@@ -203,7 +203,7 @@ app.get('/api/media/status', requireAuth, (_req: AuthenticatedRequest, res: Resp
 
 const signUploadSchema = z.object({
   mediaId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/, 'Invalid media identifier.'),
-  mediaType: z.enum(['photo', 'video', 'audio']),
+  mediaType: z.enum(['photo', 'video', 'audio', 'vault']),
 });
 
 app.post(

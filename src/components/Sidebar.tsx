@@ -11,6 +11,7 @@ import {
   Home,
   Images,
   Link2,
+  Lock,
   LogOut,
   MessageCircle,
   Moon,
@@ -47,6 +48,7 @@ export const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof Home
   { id: 'memories', label: 'Memories', icon: Clock, group: 'reflect' },
   { id: 'insights', label: 'Insights', icon: BarChart3, group: 'reflect' },
   { id: 'reminders', label: 'Reminders', icon: Bell, group: 'reflect' },
+  { id: 'vault', label: 'Private Vault', icon: Lock, group: 'utility' },
   { id: 'search', label: 'Search', icon: Search, group: 'utility' },
   { id: 'settings', label: 'Settings', icon: Settings, group: 'utility' },
 ];

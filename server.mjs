@@ -404,6 +404,7 @@ function isCloudinaryConfigured() {
 }
 function mediaKindToResourceType(kind) {
   if (kind === "photo") return "image";
+  if (kind === "vault") return "raw";
   return "video";
 }
 function buildUserMediaFolder(uid, kind) {
@@ -1044,7 +1045,7 @@ app.get("/api/media/status", requireAuth, (_req, res) => {
 });
 var signUploadSchema = z2.object({
   mediaId: z2.string().regex(/^[a-zA-Z0-9_-]{1,128}$/, "Invalid media identifier."),
-  mediaType: z2.enum(["photo", "video", "audio"])
+  mediaType: z2.enum(["photo", "video", "audio", "vault"])
 });
 app.post(
   "/api/media/sign-upload",

@@ -590,6 +590,89 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(blockedUid);
       }
+
+      // ---------- Solis Private Vault Config (zero-knowledge key envelopes only; never plaintext passwords/PINs/DEKs) ----------
+      match /vaultConfig/{configId} {
+        allow get: if isValidId(userId) && configId == 'main' && isVerifiedOwner(userId);
+        allow list: if false;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && configId == 'main'
+          && incoming().keys().hasAll(['ownerId', 'version', 'wrappedDekByPassword', 'wrappedDekByRecovery', 'pinEnabled', 'autoLockMinutes', 'lockOnTabHidden', 'hideSensitivePreviews', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'version', 'wrappedDekByPassword', 'wrappedDekByRecovery', 'wrappedDekByPin', 'pinEnabled', 'autoLockMinutes', 'lockOnTabHidden', 'hideSensitivePreviews', 'passkey', 'failedAttempts', 'recoveryKeyHint', 'createdAt', 'updatedAt'])
+          && incoming().ownerId == userId
+          && incoming().version is int && incoming().version >= 1 && incoming().version <= 10
+          && incoming().wrappedDekByPassword is map
+          && incoming().wrappedDekByRecovery is map
+          && (!('wrappedDekByPin' in incoming()) || incoming().wrappedDekByPin is map)
+          && incoming().pinEnabled is bool
+          && incoming().autoLockMinutes is int && incoming().autoLockMinutes >= 0 && incoming().autoLockMinutes <= 120
+          && incoming().lockOnTabHidden is bool
+          && incoming().hideSensitivePreviews is bool
+          && (!('passkey' in incoming()) || incoming().passkey is map)
+          && (!('failedAttempts' in incoming()) || (incoming().failedAttempts is int && incoming().failedAttempts >= 0 && incoming().failedAttempts <= 1000))
+          && (!('recoveryKeyHint' in incoming()) || (incoming().recoveryKeyHint is string && incoming().recoveryKeyHint.size() <= 12))
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && configId == 'main'
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().version is int && incoming().version >= 1 && incoming().version <= 10
+          && incoming().wrappedDekByPassword is map
+          && incoming().wrappedDekByRecovery is map
+          && (!('wrappedDekByPin' in incoming()) || incoming().wrappedDekByPin is map)
+          && incoming().pinEnabled is bool
+          && incoming().autoLockMinutes is int && incoming().autoLockMinutes >= 0 && incoming().autoLockMinutes <= 120
+          && incoming().lockOnTabHidden is bool
+          && incoming().hideSensitivePreviews is bool
+          && (!('passkey' in incoming()) || incoming().passkey is map)
+          && (!('failedAttempts' in incoming()) || (incoming().failedAttempts is int && incoming().failedAttempts >= 0 && incoming().failedAttempts <= 1000))
+          && (!('recoveryKeyHint' in incoming()) || (incoming().recoveryKeyHint is string && incoming().recoveryKeyHint.size() <= 12))
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['version', 'wrappedDekByPassword', 'wrappedDekByRecovery', 'wrappedDekByPin', 'pinEnabled', 'autoLockMinutes', 'lockOnTabHidden', 'hideSensitivePreviews', 'passkey', 'failedAttempts', 'recoveryKeyHint', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && configId == 'main';
+      }
+
+      // ---------- Solis Private Vault Items (strictly owner-only AES-256-GCM encrypted records) ----------
+      match /vaultItems/{itemId} {
+        allow get: if isValidId(userId) && isValidId(itemId) && isVerifiedOwner(userId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(itemId)
+          && incoming().keys().hasAll(['ownerId', 'kind', 'date', 'isFavorite', 'hasMedia', 'sizeBytes', 'payloadIv', 'payloadCiphertext', 'schemaVersion', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'kind', 'date', 'isFavorite', 'hasMedia', 'sizeBytes', 'cloudinaryPublicId', 'cloudinaryResourceType', 'storageUrl', 'payloadIv', 'payloadCiphertext', 'schemaVersion', 'createdAt', 'updatedAt'])
+          && incoming().ownerId == userId
+          && incoming().kind in ['photo', 'video', 'video-diary', 'chat', 'journal', 'memory', 'note', 'document']
+          && isValidDateString(incoming().date)
+          && incoming().isFavorite is bool
+          && incoming().hasMedia is bool
+          && incoming().sizeBytes is int && incoming().sizeBytes >= 0 && incoming().sizeBytes <= 524288000
+          && (!('cloudinaryPublicId' in incoming()) || (incoming().cloudinaryPublicId is string && incoming().cloudinaryPublicId.size() <= 300))
+          && (!('cloudinaryResourceType' in incoming()) || incoming().cloudinaryResourceType == 'raw')
+          && (!('storageUrl' in incoming()) || (incoming().storageUrl is string && incoming().storageUrl.size() <= 2000))
+          && incoming().payloadIv is string && incoming().payloadIv.size() >= 12 && incoming().payloadIv.size() <= 64
+          && incoming().payloadCiphertext is string && incoming().payloadCiphertext.size() >= 16 && incoming().payloadCiphertext.size() <= 750000
+          && incoming().schemaVersion is int && incoming().schemaVersion >= 1 && incoming().schemaVersion <= 5
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(itemId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().kind == existing().kind
+          && incoming().createdAt == existing().createdAt
+          && isValidDateString(incoming().date)
+          && incoming().isFavorite is bool
+          && incoming().hasMedia is bool
+          && incoming().sizeBytes is int && incoming().sizeBytes >= 0 && incoming().sizeBytes <= 524288000
+          && (!('cloudinaryPublicId' in incoming()) || (incoming().cloudinaryPublicId is string && incoming().cloudinaryPublicId.size() <= 300))
+          && (!('cloudinaryResourceType' in incoming()) || incoming().cloudinaryResourceType == 'raw')
+          && (!('storageUrl' in incoming()) || (incoming().storageUrl is string && incoming().storageUrl.size() <= 2000))
+          && incoming().payloadIv is string && incoming().payloadIv.size() >= 12 && incoming().payloadIv.size() <= 64
+          && incoming().payloadCiphertext is string && incoming().payloadCiphertext.size() >= 16 && incoming().payloadCiphertext.size() <= 750000
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['date', 'isFavorite', 'hasMedia', 'sizeBytes', 'cloudinaryPublicId', 'cloudinaryResourceType', 'storageUrl', 'payloadIv', 'payloadCiphertext', 'schemaVersion', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(itemId);
+      }
     }
 
     // ================================================================

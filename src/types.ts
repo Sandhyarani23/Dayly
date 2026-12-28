@@ -75,6 +75,7 @@ export type NavSection =
   | 'insights'
   | 'reminders'
   | 'search'
+  | 'vault'
   | 'settings';
 
 export interface UserProfile {
@@ -585,3 +586,179 @@ export interface ModerationReport {
   status: 'open' | 'reviewed';
   createdAt?: unknown;
 }
+
+// ---------- Solis Private Vault (Client-Side Encrypted) ----------
+export type VaultItemKind =
+  | 'photo'
+  | 'video'
+  | 'video-diary'
+  | 'chat'
+  | 'journal'
+  | 'memory'
+  | 'note'
+  | 'document';
+
+export interface VaultWrappedKey {
+  salt: string; // base64 random 16-byte salt
+  iv: string; // base64 random 12-byte GCM IV
+  ciphertext: string; // base64 AES-256-GCM wrapped DEK
+  iterations: number; // PBKDF2-SHA256 iteration count
+  algorithm: 'AES-256-GCM';
+  kdf: 'PBKDF2-SHA256';
+}
+
+export interface VaultPasskeyMeta {
+  credentialId: string; // base64url
+  label: string;
+  prfSupported: boolean;
+  wrappedDek?: VaultWrappedKey; // Only populated when WebAuthn PRF derives a real local key
+  createdAtIso: string;
+}
+
+export interface VaultConfigDoc {
+  id: string; // 'main'
+  ownerId: string;
+  version: number;
+  wrappedDekByPassword: VaultWrappedKey;
+  wrappedDekByRecovery: VaultWrappedKey;
+  wrappedDekByPin?: VaultWrappedKey;
+  pinEnabled: boolean;
+  autoLockMinutes: number; // 0 = manual only, else 1 | 5 | 15 | 30 | 60
+  lockOnTabHidden: boolean;
+  hideSensitivePreviews: boolean;
+  passkey?: VaultPasskeyMeta;
+  failedAttempts?: number;
+  recoveryKeyHint?: string; // Last 4 chars only, for identifying backup
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+/**
+ * Non-sensitive structural record stored in Firestore under users/{uid}/vaultItems/{itemId}.
+ * All titles, bodies, tags, folders, MIME types, filenames, chat messages, journal revisions,
+ * and relationship IDs live strictly inside the AES-256-GCM encrypted payloadCiphertext.
+ */
+export interface VaultItemDoc {
+  id: string;
+  ownerId: string;
+  kind: VaultItemKind;
+  date: string; // YYYY-MM-DD (used for date filtering without exposing content)
+  isFavorite: boolean;
+  hasMedia: boolean;
+  sizeBytes: number;
+  cloudinaryPublicId?: string;
+  cloudinaryResourceType?: 'raw';
+  storageUrl?: string;
+  payloadIv: string; // base64 12-byte IV
+  payloadCiphertext: string; // base64 AES-256-GCM ciphertext of VaultDecryptedPayload
+  schemaVersion: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface VaultDecryptedPayload {
+  title: string;
+  body?: string; // Note text, journal content, summary, or description
+  category?: string;
+  folder?: string;
+  tags?: string[];
+  mood?: MoodType;
+  moodIntensity?: number;
+  summary?: string;
+  originalId?: string;
+  originalSection?: 'journal' | 'conversation' | 'gallery' | 'video-diary' | 'memory' | 'vault';
+  mimeType?: string;
+  fileName?: string;
+  durationSeconds?: number;
+  mediaIv?: string; // base64 12-byte IV used to encrypt the raw Cloudinary blob
+  mediaAuthTagLength?: number;
+  mediaFormat?: string;
+  // Preserved snapshots for lossless move/restore of complex Solis records
+  journalSnapshot?: {
+    title: string;
+    content: string;
+    summary?: string;
+    date: string;
+    mood: MoodType;
+    moodIntensity?: number;
+    tags?: string[];
+    mediaIds?: string[];
+    sourceConversationId?: string;
+    isDraft: boolean;
+    isFavorite: boolean;
+    isMemory?: boolean;
+    wordCount?: number;
+    revisions?: Array<{
+      title: string;
+      content: string;
+      summary?: string;
+      mood: MoodType;
+      moodIntensity?: number;
+      note?: string;
+    }>;
+  };
+  conversationSnapshot?: {
+    title: string;
+    lastMessagePreview: string;
+    messageCount: number;
+    pinned?: boolean;
+    archived?: boolean;
+    isMemory?: boolean;
+    journalId?: string;
+    dateKey?: string;
+    sessionMode?: 'text' | 'voice' | 'mixed';
+    voiceName?: string;
+    voiceDurationSec?: number;
+    messages: Array<{
+      role: 'user' | 'assistant';
+      content: string;
+      isVoice?: boolean;
+      attachmentName?: string;
+      attachmentMimeType?: string;
+      attachmentKind?: ChatAttachmentKind;
+      attachmentUrl?: string;
+      attachmentSizeBytes?: number;
+      createdAtIso?: string;
+    }>;
+  };
+  mediaSnapshot?: {
+    type: 'photo' | 'video' | 'audio';
+    title: string;
+    description?: string;
+    mimeType: string;
+    sizeBytes: number;
+    date: string;
+    monthKey: string;
+    year: number;
+    isFavorite: boolean;
+    durationSeconds?: number;
+    transcript?: string;
+    aiSummary?: string;
+    aiEvents?: string[];
+    aiThemes?: string[];
+    aiSuggestedMood?: string;
+    aiSuggestedTags?: string[];
+    aiDraft?: string;
+    journalId?: string;
+    isMemory?: boolean;
+    inGallery?: boolean;
+    collectionName?: string;
+  };
+  memorySnapshot?: {
+    category: MemoryCategory;
+    content: string;
+    approved: boolean;
+    source: 'manual' | 'ai_suggested';
+    sourceType?: 'chat' | 'journal' | 'video' | 'photo' | 'manual' | 'ai';
+    sourceId?: string;
+    date?: string;
+    collectionName?: string;
+    isFavorite?: boolean;
+  };
+}
+
+export interface VaultItemDecrypted {
+  meta: VaultItemDoc;
+  payload: VaultDecryptedPayload;
+}
+

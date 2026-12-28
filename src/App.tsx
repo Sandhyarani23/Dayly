@@ -5,6 +5,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { ToastProvider } from './contexts/ToastContext';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { DataProvider, useData } from './contexts/DataContext';
+import { VaultProvider } from './contexts/VaultContext';
 import { AuthScreen } from './components/AuthScreen';
 import { VerifyEmailGate } from './components/VerifyEmailGate';
 import { Sidebar } from './components/Sidebar';
@@ -21,6 +22,7 @@ import { RemindersPage } from './pages/RemindersPage';
 import { SearchPage } from './pages/SearchPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { CommunityPage } from './pages/CommunityPage';
+import { PrivateVaultPage } from './pages/PrivateVaultPage';
 import type { NavSection } from './types';
 
 function AppShell() {
@@ -185,6 +187,7 @@ function AppShell() {
               {section === 'reminders' && <RemindersPage />}
               {section === 'search' && <SearchPage onNavigate={navigate} />}
               {section === 'community' && <CommunityPage />}
+              {section === 'vault' && <PrivateVaultPage />}
               {section === 'settings' && <SettingsPage />}
             </motion.div>
           </AnimatePresence>
@@ -200,7 +203,9 @@ export default function App() {
       <ToastProvider>
         <AuthProvider>
           <DataProvider>
-            <AppShell />
+            <VaultProvider>
+              <AppShell />
+            </VaultProvider>
           </DataProvider>
         </AuthProvider>
       </ToastProvider>
