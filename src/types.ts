@@ -762,3 +762,88 @@ export interface VaultItemDecrypted {
   payload: VaultDecryptedPayload;
 }
 
+// ---------- Solis AI Buddy (Global Floating Personal Assistant) ----------
+export type BuddyPosition = 'bottom-right' | 'bottom-left';
+export type BuddyExpression = 'idle' | 'listening' | 'thinking' | 'speaking' | 'happy';
+export type BuddyThemePreset = 'pastel' | 'match-theme' | 'cream';
+
+export interface BuddyRecordCard {
+  id: string;
+  kind: 'conversation' | 'journal' | 'memory' | 'event' | 'video-diary' | 'goal' | 'reminder' | 'vault';
+  title: string;
+  date: string;
+  timestampLabel?: string;
+  excerpt: string;
+  score: number;
+  conversationId?: string;
+  journalId?: string;
+  monthKey?: string;
+  verified: boolean;
+}
+
+export type BuddyActionType =
+  | 'navigate'
+  | 'open_conversation'
+  | 'open_journal'
+  | 'open_voice'
+  | 'open_date'
+  | 'open_theme_studio'
+  | 'create_journal_draft'
+  | 'create_reminder'
+  | 'save_memory';
+
+export interface BuddyActionProposal {
+  id: string;
+  type: BuddyActionType;
+  label: string;
+  description: string;
+  requiresConfirmation: boolean;
+  executed?: boolean;
+  dismissed?: boolean;
+  params: {
+    route?: NavSection;
+    conversationId?: string;
+    journalId?: string;
+    date?: string;
+    time?: string;
+    monthKey?: string;
+    title?: string;
+    content?: string;
+    mood?: MoodType;
+    category?: MemoryCategory;
+    prompt?: string;
+  };
+}
+
+export interface BuddyMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  aiReflection?: string;
+  confidence?: 'verified' | 'partial' | 'not_found' | 'guidance';
+  createdAtIso: string;
+  records?: BuddyRecordCard[];
+  actions?: BuddyActionProposal[];
+  followUpSuggestions?: string[];
+  spoken?: boolean;
+}
+
+export interface BuddyPrefs {
+  enabled: boolean;
+  position: BuddyPosition;
+  themePreset: BuddyThemePreset;
+  autoSpeak: boolean;
+  includeMemories: boolean;
+}
+
+export interface BuddyStateDoc {
+  id: string; // 'main'
+  ownerId: string;
+  messagesJson: string;
+  recentSearches: string[];
+  prefs: BuddyPrefs;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+

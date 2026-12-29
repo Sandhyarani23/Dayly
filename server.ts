@@ -2072,6 +2072,186 @@ ${JSON.stringify(parsed.data.posts, null, 2)}`,
   }
 });
 
+// Solis AI Buddy — grounded personal memory retrieval, navigation assistant, and allow-listed action proposals
+const buddySchema = z.object({
+  query: z.string().min(1).max(1200),
+  currentRoute: z.string().max(40).default('dashboard'),
+  routeRegistry: z.string().max(6000).default(''),
+  displayName: z.string().max(120).optional(),
+  personality: z.string().max(40).optional(),
+  language: z.string().max(40).optional(),
+  todayDate: z.string().max(16).optional(),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        content: z.string().max(1500),
+      })
+    )
+    .max(12)
+    .default([]),
+  evidence: z
+    .array(
+      z.object({
+        id: z.string().max(180),
+        kind: z.string().max(32),
+        title: z.string().max(200),
+        date: z.string().max(40),
+        timestampLabel: z.string().max(80).optional(),
+        excerpt: z.string().max(500),
+        conversationId: z.string().max(128).optional(),
+        journalId: z.string().max(128).optional(),
+        monthKey: z.string().max(16).optional(),
+      })
+    )
+    .max(12)
+    .default([]),
+  asksForEarliest: z.boolean().optional(),
+  vaultIncludedByUser: z.boolean().optional(),
+});
+
+app.post('/api/ai/buddy', requireAuth, rateLimit(30), async (req: AuthenticatedRequest, res: Response) => {
+  if (!isGeminiConfigured()) {
+    const info = normalizeGeminiError(new Error('MISSING_API_KEY'));
+    res.status(info.status).json({ error: info.message, code: info.code });
+    return;
+  }
+
+  const parsed = buddySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid AI Buddy request.' });
+    return;
+  }
+
+  const d = parsed.data;
+  const historyText =
+    d.history.length > 0
+      ? d.history.map((h) => `${h.role === 'user' ? 'User' : 'Buddy'}: ${h.content}`).join('\n')
+      : 'No prior buddy messages.';
+
+  const evidenceText =
+    d.evidence.length > 0
+      ? d.evidence
+          .map(
+            (e, idx) =>
+              `[${idx + 1}] id=${e.id} | type=${e.kind} | title="${e.title}" | date=${e.date}${
+                e.timestampLabel ? ` (${e.timestampLabel})` : ''
+              }${e.conversationId ? ` | conversationId=${e.conversationId}` : ''}${
+                e.journalId ? ` | journalId=${e.journalId}` : ''
+              }${e.monthKey ? ` | monthKey=${e.monthKey}` : ''}\nExcerpt: ${e.excerpt}`
+          )
+          .join('\n\n')
+      : 'NO MATCHING STORED RECORDS FOUND.';
+
+  const prompt = `You are Solis AI Buddy, a cute, warm, trustworthy personal robot living inside Solis.
+Today's date: ${d.todayDate || new Date().toISOString().slice(0, 10)}.
+User name: ${d.displayName || 'Friend'}.
+Preferred tone: ${d.personality || 'Supportive'}. Language: ${d.language || 'English'}.
+Current page route: ${d.currentRoute}.
+Vault searched: ${d.vaultIncludedByUser ? 'Only explicitly user-authorized unlocked items included above.' : 'NO — Private Vault is isolated and was NOT searched.'}
+
+Solis App Navigation Registry:
+${d.routeRegistry}
+
+Recent Buddy Conversation:
+${historyText}
+
+Verified Stored Records Retrieved for This Question:
+${evidenceText}
+
+User Question:
+"${d.query}"
+
+CRITICAL GROUNDING & SAFETY RULES:
+1. NEVER invent, guess, or fabricate dates, timestamps, events, conversations, journals, or facts.
+2. Base "verifiedAnswer" STRICTLY on the verified stored records above or the Solis Navigation Registry.
+3. If the user asks about a past personal activity/date (e.g. "when did I start...") and NO matching record is in Verified Stored Records, set confidence="not_found" and honestly say you could not locate any matching record in their Solis history (suggest trying another keyword or checking if it is inside their locked Private Vault).
+4. Clearly separate factual verified records ("verifiedAnswer") from any warm interpretation, encouragement, connection, or gentle follow-up ("aiReflection").
+5. When the user asks to navigate, find, create a draft, set a reminder, save a memory, customize themes, or start a voice call, propose ONLY predefined allow-listed actions from:
+   - navigate (params: route)
+   - open_conversation (params: conversationId)
+   - open_journal (params: journalId)
+   - open_voice (params: prompt optional)
+   - open_date (params: date YYYY-MM-DD)
+   - open_theme_studio (params: route="settings")
+   - create_journal_draft (requiresConfirmation=true; params: title, content, date optional, mood optional)
+   - create_reminder (requiresConfirmation=true; params: title, date YYYY-MM-DD, time HH:MM)
+   - save_memory (requiresConfirmation=true; params: content, category)
+6. Mark create_journal_draft, create_reminder, and save_memory ALWAYS with requiresConfirmation=true. Never propose arbitrary code, scripts, or deletions.
+7. Include exact citation record IDs in citedRecordIds (only IDs present in the Verified Stored Records above).
+8. Provide 2-3 helpful short followUpSuggestions. Keep speechReply concise (1-2 warm spoken sentences, no markdown) for voice playback.`;
+
+  try {
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: prompt,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              confidence: {
+                type: 'string',
+                enum: ['verified', 'partial', 'not_found', 'guidance'],
+              },
+              verifiedAnswer: { type: 'string' },
+              aiReflection: { type: 'string' },
+              speechReply: { type: 'string' },
+              citedRecordIds: { type: 'array', items: { type: 'string' } },
+              followUpSuggestions: { type: 'array', items: { type: 'string' } },
+              proposedActions: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    type: {
+                      type: 'string',
+                      enum: [
+                        'navigate',
+                        'open_conversation',
+                        'open_journal',
+                        'open_voice',
+                        'open_date',
+                        'open_theme_studio',
+                        'create_journal_draft',
+                        'create_reminder',
+                        'save_memory',
+                      ],
+                    },
+                    label: { type: 'string' },
+                    description: { type: 'string' },
+                    requiresConfirmation: { type: 'boolean' },
+                    route: { type: 'string' },
+                    conversationId: { type: 'string' },
+                    journalId: { type: 'string' },
+                    date: { type: 'string' },
+                    time: { type: 'string' },
+                    monthKey: { type: 'string' },
+                    title: { type: 'string' },
+                    content: { type: 'string' },
+                    mood: { type: 'string' },
+                    category: { type: 'string' },
+                    prompt: { type: 'string' },
+                  },
+                  required: ['type', 'label', 'description', 'requiresConfirmation'],
+                },
+              },
+            },
+            required: ['confidence', 'verifiedAnswer', 'speechReply', 'citedRecordIds', 'proposedActions'],
+          },
+        },
+      })
+    );
+    res.json(extractJsonFromText(interaction.output_text));
+  } catch (err) {
+    const info = normalizeGeminiError(err);
+    res.status(info.status).json({ error: info.message, code: info.code });
+  }
+});
+
 // Supported real-time voice companion voices & model availability
 app.get('/api/voice/voices', requireAuth, async (_req: AuthenticatedRequest, res: Response) => {
   try {

@@ -944,6 +944,66 @@ export function SettingsPage() {
         </div>
       </section>
 
+      {/* Solis AI Buddy Controls */}
+      <section className="rounded-2xl border border-[#DFD2EC] dark:border-[#392C4E] bg-[#FAF6FD] dark:bg-[#191322] p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="font-serif-display text-xl font-medium text-[#2E1F47] dark:text-[#F4EEFC]">
+              Solis AI Buddy
+            </h2>
+            <p className="text-xs text-[#6B5B82] dark:text-[#BFAFD6] mt-0.5">
+              Floating personal assistant for memory retrieval, chat search, navigation, and voice shortcuts.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new Event('solis-buddy-open'))}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#4B2E83] hover:bg-[#3B236A] text-white text-xs font-medium whitespace-nowrap"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Show &amp; Open Buddy
+          </button>
+        </div>
+        <div className="flex flex-wrap gap-2 text-xs">
+          <button
+            type="button"
+            onClick={() => {
+              window.dispatchEvent(
+                new CustomEvent('solis-buddy-prefs', { detail: { enabled: true, position: 'bottom-right' } })
+              );
+              showToast('Solis AI Buddy placed at bottom-right.', 'info');
+            }}
+            className="px-3 py-1.5 rounded-lg border border-[#D4C5E8] dark:border-[#413257] hover:bg-[#EFE8F7] dark:hover:bg-[#271E36]"
+          >
+            Bottom-right
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              window.dispatchEvent(
+                new CustomEvent('solis-buddy-prefs', { detail: { enabled: true, position: 'bottom-left' } })
+              );
+              showToast('Solis AI Buddy placed at bottom-left.', 'info');
+            }}
+            className="px-3 py-1.5 rounded-lg border border-[#D4C5E8] dark:border-[#413257] hover:bg-[#EFE8F7] dark:hover:bg-[#271E36]"
+          >
+            Bottom-left
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              window.dispatchEvent(
+                new CustomEvent('solis-buddy-prefs', { detail: { enabled: false } })
+              );
+              showToast('Solis AI Buddy hidden.', 'info');
+            }}
+            className="px-3 py-1.5 rounded-lg border border-[#D4C5E8] dark:border-[#413257] text-[#6B5B82] dark:text-[#BFAFD6] hover:bg-[#EFE8F7] dark:hover:bg-[#271E36]"
+          >
+            Hide Buddy
+          </button>
+        </div>
+      </section>
+
       {/* Data Export & Danger Zone */}
       <section className="rounded-2xl border border-[#E6E2DA] dark:border-[#2A302C] bg-white dark:bg-[#161917] p-6 space-y-5">
         <h2 className="font-serif-display text-xl font-medium">Privacy &amp; data</h2>

@@ -23,6 +23,7 @@ import { SearchPage } from './pages/SearchPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { CommunityPage } from './pages/CommunityPage';
 import { PrivateVaultPage } from './pages/PrivateVaultPage';
+import { SolisAiBuddy } from './components/buddy/SolisAiBuddy';
 import type { NavSection } from './types';
 
 function AppShell() {
@@ -193,6 +194,7 @@ function AppShell() {
           </AnimatePresence>
         </main>
       </div>
+      <SolisAiBuddy activeSection={section} onNavigate={navigate} />
     </div>
   );
 }

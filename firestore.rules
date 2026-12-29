@@ -673,6 +673,32 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['date', 'isFavorite', 'hasMedia', 'sizeBytes', 'cloudinaryPublicId', 'cloudinaryResourceType', 'storageUrl', 'payloadIv', 'payloadCiphertext', 'schemaVersion', 'updatedAt']);
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(itemId);
       }
+
+      // ---------- Solis AI Buddy (owner-only assistant history, recent searches & preferences) ----------
+      match /buddy/{docId} {
+        allow get: if isValidId(userId) && docId == 'main' && isVerifiedOwner(userId);
+        allow list: if false;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && docId == 'main'
+          && incoming().keys().hasAll(['ownerId', 'messagesJson', 'recentSearches', 'prefs', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'messagesJson', 'recentSearches', 'prefs', 'createdAt', 'updatedAt'])
+          && incoming().ownerId == userId
+          && incoming().messagesJson is string && incoming().messagesJson.size() <= 180000
+          && isBoundedStringList(incoming().recentSearches, 20)
+          && incoming().prefs is map
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && docId == 'main'
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().messagesJson is string && incoming().messagesJson.size() <= 180000
+          && isBoundedStringList(incoming().recentSearches, 20)
+          && incoming().prefs is map
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['messagesJson', 'recentSearches', 'prefs', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && docId == 'main';
+      }
     }
 
     // ================================================================

@@ -522,3 +522,70 @@ export async function generateCommunityHighlights(payload: {
   });
 }
 
+// ---------- Solis AI Buddy ----------
+export interface BuddyApiResponse {
+  confidence: 'verified' | 'partial' | 'not_found' | 'guidance';
+  verifiedAnswer: string;
+  aiReflection?: string;
+  speechReply: string;
+  citedRecordIds: string[];
+  followUpSuggestions?: string[];
+  proposedActions: Array<{
+    type:
+      | 'navigate'
+      | 'open_conversation'
+      | 'open_journal'
+      | 'open_voice'
+      | 'open_date'
+      | 'open_theme_studio'
+      | 'create_journal_draft'
+      | 'create_reminder'
+      | 'save_memory';
+    label: string;
+    description: string;
+    requiresConfirmation: boolean;
+    route?: string;
+    conversationId?: string;
+    journalId?: string;
+    date?: string;
+    time?: string;
+    monthKey?: string;
+    title?: string;
+    content?: string;
+    mood?: string;
+    category?: string;
+    prompt?: string;
+  }>;
+}
+
+export async function askSolisBuddy(payload: {
+  query: string;
+  currentRoute: string;
+  routeRegistry: string;
+  displayName?: string;
+  personality?: string;
+  language?: string;
+  todayDate?: string;
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  evidence: Array<{
+    id: string;
+    kind: string;
+    title: string;
+    date: string;
+    timestampLabel?: string;
+    excerpt: string;
+    conversationId?: string;
+    journalId?: string;
+    monthKey?: string;
+  }>;
+  asksForEarliest?: boolean;
+  vaultIncludedByUser?: boolean;
+}): Promise<BuddyApiResponse> {
+  return apiFetch('/api/ai/buddy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+
