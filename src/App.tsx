@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Loader2, Menu } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -23,8 +23,13 @@ import { SearchPage } from './pages/SearchPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { CommunityPage } from './pages/CommunityPage';
 import { PrivateVaultPage } from './pages/PrivateVaultPage';
+import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { SolisAiBuddy } from './components/buddy/SolisAiBuddy';
 import type { NavSection } from './types';
+
+function isAdminPath(pathname: string): boolean {
+  return pathname === '/admin' || pathname.startsWith('/admin/');
+}
 
 function AppShell() {
   const { user, authReady, emailVerified, appName } = useAuth();
@@ -32,6 +37,23 @@ function AppShell() {
 
   const [section, setSection] = useState<NavSection>('dashboard');
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [onAdminRoute, setOnAdminRoute] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? isAdminPath(window.location.pathname) : false
+  );
+
+  useEffect(() => {
+    const handlePop = () => setOnAdminRoute(isAdminPath(window.location.pathname));
+    window.addEventListener('popstate', handlePop);
+    return () => window.removeEventListener('popstate', handlePop);
+  }, []);
+
+  const navigateToPath = (path: string) => {
+    if (typeof window !== 'undefined' && window.location.pathname !== path) {
+      window.history.pushState({}, '', path);
+    }
+    setOnAdminRoute(isAdminPath(path));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   // Cross-page navigation payloads
   const [journalDate, setJournalDate] = useState<string | undefined>();
@@ -82,6 +104,10 @@ function AppShell() {
     return <VerifyEmailGate />;
   }
 
+  if (onAdminRoute) {
+    return <AdminDashboardPage onExit={() => navigateToPath('/')} />;
+  }
+
   return (
     <div className="solis-app-shell relative min-h-screen flex bg-[#FAF9F6] dark:bg-[#0F1110] text-[#1C1917] dark:text-[#F3F2EE]">
       <SeasonalBackdrop />
@@ -100,6 +126,7 @@ function AppShell() {
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onOpenJournal={(id) => navigate('journal', { openJournalId: id })}
+        onOpenAdmin={() => navigateToPath('/admin')}
         mobileOpen={mobileOpen}
         onCloseMobile={() => setMobileOpen(false)}
       />

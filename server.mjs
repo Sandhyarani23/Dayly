@@ -894,6 +894,478 @@ function attachLiveVoiceServer(server) {
   return wss;
 }
 
+// server/adminAuth.ts
+function parseCsvEnv(raw, lowerCase = false) {
+  if (!raw) return /* @__PURE__ */ new Set();
+  return new Set(
+    raw.split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean).map((s) => lowerCase ? s.toLowerCase() : s)
+  );
+}
+function getAllowLists() {
+  return {
+    uids: parseCsvEnv(process.env.ADMIN_UIDS, false),
+    emails: parseCsvEnv(process.env.ADMIN_EMAILS, true)
+  };
+}
+function isAdminConfigured() {
+  const { uids, emails } = getAllowLists();
+  return uids.size > 0 || emails.size > 0;
+}
+function isAdminUser(user) {
+  if (!user || !user.uid || user.emailVerified !== true) {
+    return false;
+  }
+  const { uids, emails } = getAllowLists();
+  if (uids.size === 0 && emails.size === 0) {
+    return false;
+  }
+  if (uids.has(user.uid)) {
+    return true;
+  }
+  if (user.email && emails.has(user.email.trim().toLowerCase())) {
+    return true;
+  }
+  return false;
+}
+function getAdminCheckResponse(user) {
+  const allowed = isAdminUser(user);
+  return {
+    isAdmin: allowed,
+    configured: isAdminConfigured(),
+    uid: user?.uid ?? null,
+    emailVerified: Boolean(user?.emailVerified),
+    role: allowed ? "admin" : "user"
+  };
+}
+function requireAdmin(req, res, next) {
+  void requireAuth(req, res, () => {
+    if (!isAdminUser(req.user)) {
+      res.status(403).json({
+        error: "Forbidden: Administrator access is restricted to explicitly authorized accounts."
+      });
+      return;
+    }
+    next();
+  });
+}
+
+// server/monitoring.ts
+var ESTIMATED_MODEL_RATES = {
+  "gemini-helium": { inputPer1M: 0.3, outputPer1M: 2.5 },
+  "gemini-3.5-transcribe": { inputPer1M: 0.5, outputPer1M: 1.5 },
+  "gemini-3.8-flash-lite-tts": { inputPer1M: 0.25, outputPer1M: 1 }
+};
+function sanitizeText(raw, maxLen = 220) {
+  return String(raw || "").replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, "Bearer [REDACTED]").replace(/(api[_-]?key|secret|token|password|signature)=([^\s&]+)/gi, "$1=[REDACTED]").replace(/AIza[0-9A-Za-z_\-]{20,}/g, "[REDACTED_KEY]").replace(/cloudinary:\/\/[^\s]+/gi, "[REDACTED_CLOUDINARY_URL]").replace(/\s+/g, " ").trim().slice(0, maxLen);
+}
+function estimateTokens(chars) {
+  if (!Number.isFinite(chars) || chars <= 0) return 0;
+  return Math.ceil(chars / 4);
+}
+function estimateCostUsd(model, inputTokens, outputTokens) {
+  const rate = ESTIMATED_MODEL_RATES[model] || { inputPer1M: 0.3, outputPer1M: 2.5 };
+  return Number(
+    (inputTokens / 1e6 * rate.inputPer1M + outputTokens / 1e6 * rate.outputPer1M).toFixed(6)
+  );
+}
+function currentHourKey() {
+  const d = /* @__PURE__ */ new Date();
+  const hourKey = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}T${String(d.getUTCHours()).padStart(2, "0")}`;
+  const hourLabel = `${String(d.getHours()).padStart(2, "0")}:00`;
+  return { hourKey, hourLabel };
+}
+var startedAtIso = (/* @__PURE__ */ new Date()).toISOString();
+var errorSeq = 1;
+var httpStats = {
+  totalRequests: 0,
+  status2xx: 0,
+  status3xx: 0,
+  status4xx: 0,
+  status5xx: 0,
+  latencySumMs: 0,
+  latencyCount: 0
+};
+var routeStats = /* @__PURE__ */ new Map();
+var aiStats = {
+  totalCalls: 0,
+  successCalls: 0,
+  errorCalls: 0,
+  totalLatencyMs: 0,
+  totalInputTokensEst: 0,
+  totalOutputTokensEst: 0,
+  totalCostUsdEst: 0
+};
+var aiByKey = /* @__PURE__ */ new Map();
+var mediaStats = {
+  signUploadOk: 0,
+  signUploadError: 0,
+  deleteOk: 0,
+  deleteError: 0,
+  statusChecks: 0,
+  byType: {
+    photo: 0,
+    video: 0,
+    audio: 0,
+    vault: 0
+  }
+};
+var hourlyBuckets = /* @__PURE__ */ new Map();
+var recentErrors = [];
+var recentApiFailures = [];
+function touchBucket() {
+  const { hourKey, hourLabel } = currentHourKey();
+  let b = hourlyBuckets.get(hourKey);
+  if (!b) {
+    b = {
+      hourKey,
+      hourLabel,
+      apiRequests: 0,
+      apiErrors: 0,
+      aiCalls: 0,
+      aiErrors: 0,
+      mediaEvents: 0
+    };
+    hourlyBuckets.set(hourKey, b);
+    if (hourlyBuckets.size > 48) {
+      const oldest = hourlyBuckets.keys().next().value;
+      if (oldest) hourlyBuckets.delete(oldest);
+    }
+  }
+  return b;
+}
+function pushRing(arr, entry, maxSize) {
+  arr.unshift(entry);
+  if (arr.length > maxSize) {
+    arr.length = maxSize;
+  }
+}
+function recordAppError(params) {
+  const entry = {
+    id: `err_${errorSeq++}_${Date.now()}`,
+    timestampIso: (/* @__PURE__ */ new Date()).toISOString(),
+    source: params.source,
+    code: sanitizeText(params.code || "ERROR", 48),
+    message: sanitizeText(params.message || "Unexpected error", 240),
+    route: sanitizeText(params.route || "unknown", 120),
+    status: params.status
+  };
+  pushRing(recentErrors, entry, 40);
+  if (params.source === "api") {
+    pushRing(recentApiFailures, entry, 30);
+  }
+}
+function recordAiCall(params) {
+  const safeLatency = Math.max(0, Math.round(params.latencyMs));
+  const inputTokensEst = estimateTokens(params.inputChars || 0);
+  const outputTokensEst = estimateTokens(params.outputChars || 0);
+  const costUsdEst = estimateCostUsd(params.model, inputTokensEst, outputTokensEst);
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  aiStats.totalCalls += 1;
+  aiStats.totalLatencyMs += safeLatency;
+  aiStats.totalInputTokensEst += inputTokensEst;
+  aiStats.totalOutputTokensEst += outputTokensEst;
+  aiStats.totalCostUsdEst = Number((aiStats.totalCostUsdEst + costUsdEst).toFixed(6));
+  const bucket = touchBucket();
+  bucket.aiCalls += 1;
+  if (params.ok) {
+    aiStats.successCalls += 1;
+  } else {
+    aiStats.errorCalls += 1;
+    bucket.aiErrors += 1;
+    recordAppError({
+      source: "gemini",
+      code: params.errorCode || "GEMINI_ERROR",
+      message: params.errorMessage || "Gemini request failed.",
+      route: params.endpoint
+    });
+  }
+  const key = `${params.endpoint}::${params.model}`;
+  let row = aiByKey.get(key);
+  if (!row) {
+    row = {
+      endpoint: params.endpoint,
+      model: params.model,
+      calls: 0,
+      successes: 0,
+      errors: 0,
+      latencySumMs: 0,
+      maxLatencyMs: 0,
+      inputTokensEst: 0,
+      outputTokensEst: 0,
+      costUsdEst: 0,
+      lastCallIso: null
+    };
+    aiByKey.set(key, row);
+  }
+  row.calls += 1;
+  if (params.ok) row.successes += 1;
+  else row.errors += 1;
+  row.latencySumMs += safeLatency;
+  if (safeLatency > row.maxLatencyMs) row.maxLatencyMs = safeLatency;
+  row.inputTokensEst += inputTokensEst;
+  row.outputTokensEst += outputTokensEst;
+  row.costUsdEst = Number((row.costUsdEst + costUsdEst).toFixed(6));
+  row.lastCallIso = nowIso;
+}
+function recordMediaEvent(params) {
+  const bucket = touchBucket();
+  if (params.action === "status_check") {
+    mediaStats.statusChecks += 1;
+    return;
+  }
+  bucket.mediaEvents += 1;
+  if (params.action === "sign_upload") {
+    if (params.ok) {
+      mediaStats.signUploadOk += 1;
+      const t = params.mediaType && params.mediaType in mediaStats.byType ? params.mediaType : "photo";
+      mediaStats.byType[t] = (mediaStats.byType[t] || 0) + 1;
+    } else {
+      mediaStats.signUploadError += 1;
+      recordAppError({
+        source: "cloudinary",
+        code: "SIGN_UPLOAD_FAILED",
+        message: params.errorMessage || "Could not sign Cloudinary upload.",
+        route: "/api/media/sign-upload"
+      });
+    }
+  } else if (params.action === "delete") {
+    if (params.ok) {
+      mediaStats.deleteOk += 1;
+    } else {
+      mediaStats.deleteError += 1;
+      recordAppError({
+        source: "cloudinary",
+        code: "MEDIA_DELETE_FAILED",
+        message: params.errorMessage || "Could not delete Cloudinary asset.",
+        route: "/api/media/delete"
+      });
+    }
+  }
+}
+function apiTelemetryMiddleware(req, res, next) {
+  const start = Date.now();
+  const routePath = (req.path || "/").split("?")[0].slice(0, 120);
+  if (routePath === "/admin/system-health") {
+    next();
+    return;
+  }
+  res.on("finish", () => {
+    const latencyMs = Math.max(0, Date.now() - start);
+    const status = res.statusCode;
+    httpStats.totalRequests += 1;
+    httpStats.latencySumMs += latencyMs;
+    httpStats.latencyCount += 1;
+    const bucket = touchBucket();
+    bucket.apiRequests += 1;
+    if (status >= 200 && status < 300) httpStats.status2xx += 1;
+    else if (status >= 300 && status < 400) httpStats.status3xx += 1;
+    else if (status >= 400 && status < 500) {
+      httpStats.status4xx += 1;
+      if (status !== 401 && status !== 403 && status !== 404) {
+        bucket.apiErrors += 1;
+      }
+    } else if (status >= 500) {
+      httpStats.status5xx += 1;
+      bucket.apiErrors += 1;
+      recordAppError({
+        source: "api",
+        code: `HTTP_${status}`,
+        message: `${req.method} /api${routePath} responded with HTTP ${status}`,
+        route: `/api${routePath}`,
+        status
+      });
+    }
+    const rKey = `${req.method} /api${routePath}`;
+    let rs = routeStats.get(rKey);
+    if (!rs) {
+      if (routeStats.size >= 80) return;
+      rs = {
+        route: rKey,
+        calls: 0,
+        errors: 0,
+        latencySumMs: 0,
+        lastStatus: status,
+        lastSeenIso: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      routeStats.set(rKey, rs);
+    }
+    rs.calls += 1;
+    if (status >= 400) rs.errors += 1;
+    rs.latencySumMs += latencyMs;
+    rs.lastStatus = status;
+    rs.lastSeenIso = (/* @__PURE__ */ new Date()).toISOString();
+  });
+  next();
+}
+var usageCache = null;
+function cleanCloudinaryCred(raw, keyName) {
+  let val = (raw || "").trim();
+  if (val.startsWith('"') && val.endsWith('"') || val.startsWith("'") && val.endsWith("'")) {
+    val = val.slice(1, -1).trim();
+  }
+  const prefix = `${keyName}=`;
+  if (val.startsWith(prefix)) {
+    val = val.slice(prefix.length).trim();
+  }
+  return val;
+}
+async function fetchCloudinaryUsage() {
+  if (usageCache && Date.now() < usageCache.expiresAt) {
+    return usageCache.data;
+  }
+  const status = getCloudinaryStatus();
+  if (!status.configured) {
+    return {
+      available: false,
+      reason: `Cloudinary is not fully configured (${status.missingKeys.join(", ") || "check env secrets"}).`
+    };
+  }
+  let cloudName = cleanCloudinaryCred(process.env.CLOUDINARY_CLOUD_NAME, "CLOUDINARY_CLOUD_NAME");
+  let apiKey2 = cleanCloudinaryCred(process.env.CLOUDINARY_API_KEY, "CLOUDINARY_API_KEY");
+  let apiSecret = cleanCloudinaryCred(process.env.CLOUDINARY_API_SECRET, "CLOUDINARY_API_SECRET");
+  if ((!cloudName || !apiKey2 || !apiSecret) && process.env.CLOUDINARY_URL) {
+    try {
+      const parsed = new URL(cleanCloudinaryCred(process.env.CLOUDINARY_URL, "CLOUDINARY_URL"));
+      cloudName = cloudName || decodeURIComponent(parsed.hostname || "");
+      apiKey2 = apiKey2 || decodeURIComponent(parsed.username || "");
+      apiSecret = apiSecret || decodeURIComponent(parsed.password || "");
+    } catch {
+    }
+  }
+  if (!cloudName || !apiKey2 || !apiSecret) {
+    return { available: false, reason: "Cloudinary credentials are incomplete." };
+  }
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5e3);
+    const authHeader = `Basic ${Buffer.from(`${apiKey2}:${apiSecret}`).toString("base64")}`;
+    const res = await fetch(
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/usage`,
+      {
+        headers: { Authorization: authHeader },
+        signal: controller.signal
+      }
+    );
+    clearTimeout(timer);
+    if (!res.ok) {
+      const report2 = {
+        available: false,
+        reason: `Cloudinary Usage API returned HTTP ${res.status} (account plan or API key permissions may restrict usage queries).`
+      };
+      usageCache = { expiresAt: Date.now() + 6e4, data: report2 };
+      return report2;
+    }
+    const raw = await res.json();
+    const report = {
+      available: true,
+      plan: raw.plan || "Free",
+      lastUpdated: raw.last_updated || void 0,
+      creditsUsage: typeof raw.credits?.usage === "number" ? raw.credits.usage : void 0,
+      creditsLimit: typeof raw.credits?.limit === "number" ? raw.credits.limit : void 0,
+      creditsUsedPercent: typeof raw.credits?.used_percent === "number" ? raw.credits.used_percent : void 0,
+      storageBytes: typeof raw.storage?.usage === "number" ? raw.storage.usage : void 0,
+      storageLimitBytes: typeof raw.storage?.limit === "number" ? raw.storage.limit : void 0,
+      bandwidthBytes: typeof raw.bandwidth?.usage === "number" ? raw.bandwidth.usage : void 0,
+      bandwidthLimitBytes: typeof raw.bandwidth?.limit === "number" ? raw.bandwidth.limit : void 0,
+      transformations: typeof raw.transformations?.usage === "number" ? raw.transformations.usage : void 0,
+      objects: typeof raw.objects?.usage === "number" ? raw.objects.usage : void 0,
+      resources: typeof raw.resources === "number" ? raw.resources : void 0,
+      derivedResources: typeof raw.derived_resources === "number" ? raw.derived_resources : void 0
+    };
+    usageCache = { expiresAt: Date.now() + 12e4, data: report };
+    return report;
+  } catch (err) {
+    const report = {
+      available: false,
+      reason: sanitizeText(
+        err instanceof Error ? err.message : "Unable to reach Cloudinary Usage API.",
+        160
+      )
+    };
+    usageCache = { expiresAt: Date.now() + 6e4, data: report };
+    return report;
+  }
+}
+function getTelemetrySnapshot() {
+  const mem = process.memoryUsage();
+  const avgLatencyMs = httpStats.latencyCount > 0 ? Math.round(httpStats.latencySumMs / httpStats.latencyCount) : 0;
+  const aiAvgLatencyMs = aiStats.totalCalls > 0 ? Math.round(aiStats.totalLatencyMs / aiStats.totalCalls) : 0;
+  const endpoints = Array.from(aiByKey.values()).map((r) => ({
+    endpoint: r.endpoint,
+    model: r.model,
+    calls: r.calls,
+    successes: r.successes,
+    errors: r.errors,
+    avgLatencyMs: r.calls > 0 ? Math.round(r.latencySumMs / r.calls) : 0,
+    maxLatencyMs: r.maxLatencyMs,
+    estimatedInputTokens: r.inputTokensEst,
+    estimatedOutputTokens: r.outputTokensEst,
+    estimatedCostUsd: r.costUsdEst,
+    lastCallIso: r.lastCallIso
+  })).sort((a, b) => b.calls - a.calls);
+  const routes = Array.from(routeStats.values()).map((r) => ({
+    route: r.route,
+    calls: r.calls,
+    errors: r.errors,
+    avgLatencyMs: r.calls > 0 ? Math.round(r.latencySumMs / r.calls) : 0,
+    lastStatus: r.lastStatus,
+    lastSeenIso: r.lastSeenIso
+  })).sort((a, b) => b.calls - a.calls).slice(0, 25);
+  const timeline = Array.from(hourlyBuckets.values()).sort((a, b) => a.hourKey.localeCompare(b.hourKey)).slice(-24);
+  return {
+    startedAtIso,
+    uptimeSeconds: Math.floor(process.uptime()),
+    nodeVersion: process.version,
+    memory: {
+      rssBytes: mem.rss,
+      heapUsedBytes: mem.heapUsed,
+      heapTotalBytes: mem.heapTotal,
+      externalBytes: mem.external
+    },
+    services: {
+      geminiConfigured: isGeminiConfigured(),
+      cloudinaryConfigured: isCloudinaryConfigured(),
+      cloudinaryWarnings: getCloudinaryStatus().warnings || [],
+      firebaseProjectId: getConfiguredProjectId(),
+      sparkPlanMode: true
+    },
+    http: {
+      totalRequests: httpStats.totalRequests,
+      status2xx: httpStats.status2xx,
+      status3xx: httpStats.status3xx,
+      status4xx: httpStats.status4xx,
+      status5xx: httpStats.status5xx,
+      avgLatencyMs
+    },
+    ai: {
+      totalCalls: aiStats.totalCalls,
+      successCalls: aiStats.successCalls,
+      errorCalls: aiStats.errorCalls,
+      errorRatePercent: aiStats.totalCalls > 0 ? Number((aiStats.errorCalls / aiStats.totalCalls * 100).toFixed(1)) : 0,
+      avgLatencyMs: aiAvgLatencyMs,
+      estimatedInputTokens: aiStats.totalInputTokensEst,
+      estimatedOutputTokens: aiStats.totalOutputTokensEst,
+      estimatedCostUsd: aiStats.totalCostUsdEst,
+      costIsEstimate: true,
+      endpoints,
+      recentErrors: recentErrors.filter((e) => e.source === "gemini").slice(0, 20)
+    },
+    media: {
+      signUploadOk: mediaStats.signUploadOk,
+      signUploadError: mediaStats.signUploadError,
+      deleteOk: mediaStats.deleteOk,
+      deleteError: mediaStats.deleteError,
+      statusChecks: mediaStats.statusChecks,
+      byType: { ...mediaStats.byType },
+      recentErrors: recentErrors.filter((e) => e.source === "cloudinary").slice(0, 20)
+    },
+    routes,
+    timeline,
+    recentApiFailures,
+    recentErrors
+  };
+}
+
 // server.ts
 var app = express();
 var PORT = Number(process.env.PORT) || 3e3;
@@ -905,6 +1377,7 @@ app.use((req, res, next) => {
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   next();
 });
+app.use("/api", apiTelemetryMiddleware);
 var MAX_VIDEO_BYTES = 45 * 1024 * 1024;
 var MAX_AUDIO_BYTES = 15 * 1024 * 1024;
 var VIDEO_EXT_MIME_MAP = {
@@ -1041,6 +1514,7 @@ app.get("/api/health", (_req, res) => {
   });
 });
 app.get("/api/media/status", requireAuth, (_req, res) => {
+  recordMediaEvent({ action: "status_check", ok: true });
   res.json(getCloudinaryStatus());
 });
 var signUploadSchema = z2.object({
@@ -1084,9 +1558,12 @@ app.post(
         mediaId: parsed.data.mediaId,
         mediaType: parsed.data.mediaType
       });
+      recordMediaEvent({ action: "sign_upload", mediaType: parsed.data.mediaType, ok: true });
       res.json(signed);
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : "Could not sign upload." });
+      const message = err instanceof Error ? err.message : "Could not sign upload.";
+      recordMediaEvent({ action: "sign_upload", mediaType: parsed.data.mediaType, ok: false, errorMessage: message });
+      res.status(400).json({ error: message });
     }
   }
 );
@@ -1136,12 +1613,13 @@ app.post(
         publicId: parsed.data.publicId,
         resourceType: parsed.data.resourceType
       });
+      recordMediaEvent({ action: "delete", ok: true });
       res.json({ ok: true, result: result.result });
     } catch (err) {
       const statusCode = err.statusCode || 500;
-      res.status(statusCode).json({
-        error: err instanceof Error ? err.message : "Could not delete media from Cloudinary."
-      });
+      const message = err instanceof Error ? err.message : "Could not delete media from Cloudinary.";
+      recordMediaEvent({ action: "delete", ok: false, errorMessage: message });
+      res.status(statusCode).json({ error: message });
     }
   }
 );
@@ -1229,6 +1707,8 @@ app.post("/api/ai/chat", requireAuth, rateLimit(30), async (req, res) => {
 `);
     }
   };
+  const aiStartMs = Date.now();
+  const inputChars = messages.reduce((sum, m) => sum + m.content.length, 0) + systemInstruction.length;
   try {
     const stream = await ai.interactions.create({
       model: "gemini-helium",
@@ -1248,12 +1728,29 @@ app.post("/api/ai/chat", requireAuth, rateLimit(30), async (req, res) => {
         sendEvent({ type: "done", text: fullText });
       }
     }
+    recordAiCall({
+      endpoint: "/api/ai/chat",
+      model: "gemini-helium",
+      latencyMs: Date.now() - aiStartMs,
+      ok: true,
+      inputChars,
+      outputChars: fullText.length
+    });
     if (!closed) {
       sendEvent({ type: "done", text: fullText });
       res.end();
     }
   } catch (err) {
     const info = normalizeGeminiError(err);
+    recordAiCall({
+      endpoint: "/api/ai/chat",
+      model: "gemini-helium",
+      latencyMs: Date.now() - aiStartMs,
+      ok: false,
+      errorCode: info.code,
+      errorMessage: info.message,
+      inputChars
+    });
     console.error("Chat stream error:", info.code, info.message);
     sendEvent({ type: "error", error: info.message, code: info.code });
     if (!res.writableEnded) res.end();
@@ -1364,6 +1861,8 @@ ${textContent}`
 `);
       }
     };
+    const aiStartMs = Date.now();
+    const inputChars = messages.reduce((sum, m) => sum + m.content.length, 0) + systemInstruction.length;
     try {
       const stream = await ai.interactions.create({
         model: "gemini-helium",
@@ -1383,12 +1882,29 @@ ${textContent}`
           sendEvent({ type: "done", text: fullText });
         }
       }
+      recordAiCall({
+        endpoint: "/api/ai/chat-with-attachment",
+        model: "gemini-helium",
+        latencyMs: Date.now() - aiStartMs,
+        ok: true,
+        inputChars,
+        outputChars: fullText.length
+      });
       if (!closed) {
         sendEvent({ type: "done", text: fullText });
         res.end();
       }
     } catch (err) {
       const info = normalizeGeminiError(err);
+      recordAiCall({
+        endpoint: "/api/ai/chat-with-attachment",
+        model: "gemini-helium",
+        latencyMs: Date.now() - aiStartMs,
+        ok: false,
+        errorCode: info.code,
+        errorMessage: info.message,
+        inputChars
+      });
       console.error("Chat attachment stream error:", info.code, info.message);
       sendEvent({ type: "error", error: info.message, code: info.code });
       if (!res.writableEnded) res.end();
@@ -1412,6 +1928,7 @@ app.post("/api/ai/generate-journal", requireAuth, rateLimit(15), async (req, res
     return;
   }
   const transcript = parsed.data.messages.map((m) => `${m.role === "user" ? "User" : "Companion"}: ${m.content}`).join("\n\n");
+  const aiStartMs = Date.now();
   try {
     const interaction = await withRetry(
       () => ai.interactions.create({
@@ -1442,6 +1959,14 @@ ${transcript}`,
         }
       })
     );
+    recordAiCall({
+      endpoint: "/api/ai/generate-journal",
+      model: "gemini-helium",
+      latencyMs: Date.now() - aiStartMs,
+      ok: true,
+      inputChars: transcript.length + 320,
+      outputChars: (interaction.output_text || "").length
+    });
     const result = extractJsonFromText(interaction.output_text);
     res.json({
       ...result,
@@ -1450,6 +1975,15 @@ ${transcript}`,
     });
   } catch (err) {
     const info = normalizeGeminiError(err);
+    recordAiCall({
+      endpoint: "/api/ai/generate-journal",
+      model: "gemini-helium",
+      latencyMs: Date.now() - aiStartMs,
+      ok: false,
+      errorCode: info.code,
+      errorMessage: info.message,
+      inputChars: transcript.length + 320
+    });
     res.status(info.status).json({ error: info.message, code: info.code });
   }
 });
@@ -1718,6 +2252,7 @@ app.post(
       res.status(400).json({ error: "No audio recording was provided." });
       return;
     }
+    const aiStartMs = Date.now();
     try {
       const cleanMime = file.mimetype.split(";")[0].trim() || "audio/webm";
       const interaction = await withRetry(
@@ -1737,9 +2272,26 @@ app.post(
           store: false
         })
       );
-      res.json({ transcript: (interaction.output_text || "").trim() });
+      const transcript = (interaction.output_text || "").trim();
+      recordAiCall({
+        endpoint: "/api/ai/transcribe",
+        model: "gemini-3.5-transcribe",
+        latencyMs: Date.now() - aiStartMs,
+        ok: true,
+        inputChars: Math.round(file.buffer.length / 8),
+        outputChars: transcript.length
+      });
+      res.json({ transcript });
     } catch (err) {
       const info = normalizeGeminiError(err);
+      recordAiCall({
+        endpoint: "/api/ai/transcribe",
+        model: "gemini-3.5-transcribe",
+        latencyMs: Date.now() - aiStartMs,
+        ok: false,
+        errorCode: info.code,
+        errorMessage: info.message
+      });
       console.error("Transcription error:", info.code, info.message);
       res.status(info.status).json({ error: info.message, code: info.code });
     }
@@ -1759,6 +2311,7 @@ app.post("/api/ai/tts", requireAuth, rateLimit(20), async (req, res) => {
     res.status(400).json({ error: "Please provide text to speak (up to 3,500 characters)." });
     return;
   }
+  const aiStartMs = Date.now();
   try {
     const interaction = await withRetry(
       () => audioAi.interactions.create({
@@ -1789,15 +2342,41 @@ app.post("/api/ai/tts", requireAuth, rateLimit(20), async (req, res) => {
     );
     const audioData = interaction.output_audio?.data;
     if (!audioData) {
+      recordAiCall({
+        endpoint: "/api/ai/tts",
+        model: "gemini-3.8-flash-lite-tts",
+        latencyMs: Date.now() - aiStartMs,
+        ok: false,
+        errorCode: "EMPTY_AUDIO",
+        errorMessage: "No audio returned by speech service.",
+        inputChars: parsed.data.text.length
+      });
       res.status(502).json({ error: "No audio was returned by the speech service." });
       return;
     }
+    recordAiCall({
+      endpoint: "/api/ai/tts",
+      model: "gemini-3.8-flash-lite-tts",
+      latencyMs: Date.now() - aiStartMs,
+      ok: true,
+      inputChars: parsed.data.text.length,
+      outputChars: Math.round(audioData.length / 8)
+    });
     res.json({
       audioBase64: audioData,
       mimeType: interaction.output_audio?.mime_type || "audio/wav"
     });
   } catch (err) {
     const info = normalizeGeminiError(err);
+    recordAiCall({
+      endpoint: "/api/ai/tts",
+      model: "gemini-3.8-flash-lite-tts",
+      latencyMs: Date.now() - aiStartMs,
+      ok: false,
+      errorCode: info.code,
+      errorMessage: info.message,
+      inputChars: parsed.data.text.length
+    });
     console.error("TTS error:", info.code, info.message);
     res.status(info.status).json({ error: info.message, code: info.code });
   }
@@ -2735,6 +3314,7 @@ CRITICAL GROUNDING & SAFETY RULES:
 6. Mark create_journal_draft, create_reminder, and save_memory ALWAYS with requiresConfirmation=true. Never propose arbitrary code, scripts, or deletions.
 7. Include exact citation record IDs in citedRecordIds (only IDs present in the Verified Stored Records above).
 8. Provide 2-3 helpful short followUpSuggestions. Keep speechReply concise (1-2 warm spoken sentences, no markdown) for voice playback.`;
+  const aiStartMs = Date.now();
   try {
     const interaction = await withRetry(
       () => ai.interactions.create({
@@ -2799,9 +3379,26 @@ CRITICAL GROUNDING & SAFETY RULES:
         }
       })
     );
+    recordAiCall({
+      endpoint: "/api/ai/buddy",
+      model: "gemini-helium",
+      latencyMs: Date.now() - aiStartMs,
+      ok: true,
+      inputChars: prompt.length,
+      outputChars: (interaction.output_text || "").length
+    });
     res.json(extractJsonFromText(interaction.output_text));
   } catch (err) {
     const info = normalizeGeminiError(err);
+    recordAiCall({
+      endpoint: "/api/ai/buddy",
+      model: "gemini-helium",
+      latencyMs: Date.now() - aiStartMs,
+      ok: false,
+      errorCode: info.code,
+      errorMessage: info.message,
+      inputChars: prompt.length
+    });
     res.status(info.status).json({ error: info.message, code: info.code });
   }
 });
@@ -2814,9 +3411,116 @@ app.get("/api/voice/voices", requireAuth, async (_req, res) => {
     res.status(info.status).json({ error: info.message, code: info.code });
   }
 });
-app.use("/api", (err, _req, res, _next) => {
+app.get("/api/admin/me", requireAuth, (req, res) => {
+  res.json(getAdminCheckResponse(req.user));
+});
+app.get("/api/admin/overview", requireAdmin, (_req, res) => {
+  const snap = getTelemetrySnapshot();
+  res.json({
+    startedAtIso: snap.startedAtIso,
+    uptimeSeconds: snap.uptimeSeconds,
+    services: snap.services,
+    http: snap.http,
+    ai: {
+      totalCalls: snap.ai.totalCalls,
+      successCalls: snap.ai.successCalls,
+      errorCalls: snap.ai.errorCalls,
+      errorRatePercent: snap.ai.errorRatePercent,
+      avgLatencyMs: snap.ai.avgLatencyMs,
+      estimatedCostUsd: snap.ai.estimatedCostUsd,
+      costIsEstimate: true
+    },
+    media: {
+      signUploadOk: snap.media.signUploadOk,
+      signUploadError: snap.media.signUploadError,
+      deleteOk: snap.media.deleteOk,
+      deleteError: snap.media.deleteError,
+      byType: snap.media.byType
+    },
+    timeline: snap.timeline,
+    privacyGuarantees: {
+      privateJournalsHidden: true,
+      privateConversationsHidden: true,
+      privateVaultEncryptedAndHidden: true,
+      sparkPlanMode: true
+    }
+  });
+});
+app.get("/api/admin/ai-metrics", requireAdmin, (_req, res) => {
+  const snap = getTelemetrySnapshot();
+  res.json({
+    geminiConfigured: snap.services.geminiConfigured,
+    startedAtIso: snap.startedAtIso,
+    uptimeSeconds: snap.uptimeSeconds,
+    ...snap.ai,
+    timeline: snap.timeline,
+    note: "Token counts and USD costs are approximate estimates derived from server-observed character lengths during the current server process lifetime (no prompts or private contents are logged)."
+  });
+});
+app.get("/api/admin/media-metrics", requireAdmin, async (_req, res) => {
+  const snap = getTelemetrySnapshot();
+  const usage = await fetchCloudinaryUsage();
+  res.json({
+    cloudinaryConfigured: snap.services.cloudinaryConfigured,
+    cloudinaryWarnings: snap.services.cloudinaryWarnings,
+    startedAtIso: snap.startedAtIso,
+    uptimeSeconds: snap.uptimeSeconds,
+    events: snap.media,
+    timeline: snap.timeline,
+    usage
+  });
+});
+app.get("/api/admin/system-health", requireAdmin, (_req, res) => {
+  const snap = getTelemetrySnapshot();
+  res.json({
+    status: snap.http.status5xx > 10 ? "degraded" : "healthy",
+    startedAtIso: snap.startedAtIso,
+    uptimeSeconds: snap.uptimeSeconds,
+    nodeVersion: snap.nodeVersion,
+    memory: snap.memory,
+    services: snap.services,
+    http: snap.http,
+    routes: snap.routes,
+    timeline: snap.timeline,
+    recentApiFailures: snap.recentApiFailures,
+    recentErrors: snap.recentErrors,
+    firestoreNote: "Server-side Admin SDK Firestore access is intentionally disabled on the free Spark plan. Live Firestore connectivity is verified directly by the authenticated admin client under strict isAdmin() security rules."
+  });
+});
+var clientErrorSchema = z2.object({
+  message: z2.string().min(1).max(240),
+  code: z2.string().max(48).optional(),
+  route: z2.string().max(120).optional()
+});
+app.post(
+  "/api/admin/client-error",
+  requireAuth,
+  rateLimit(15),
+  (req, res) => {
+    const parsed = clientErrorSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid error report." });
+      return;
+    }
+    recordAppError({
+      source: "client",
+      code: parsed.data.code || "CLIENT_ERROR",
+      message: parsed.data.message,
+      route: parsed.data.route || "/"
+    });
+    res.json({ ok: true });
+  }
+);
+app.use("/api", (err, req, res, _next) => {
   console.error("Unhandled API error:", err);
   const msg = err instanceof Error ? err.message : "Internal server error";
+  recordAppError({
+    source: "api",
+    code: "UNHANDLED_EXCEPTION",
+    message: msg,
+    route: req.path || "/api",
+    status: 500
+  });
   res.status(500).json({ error: msg });
 });
 async function startServer() {

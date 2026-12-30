@@ -846,4 +846,226 @@ export interface BuddyStateDoc {
   updatedAt?: unknown;
 }
 
+// ---------- Solis Admin Dashboard Types ----------
+export type AdminTab =
+  | 'overview'
+  | 'users'
+  | 'moderation'
+  | 'reports'
+  | 'ai'
+  | 'media'
+  | 'system'
+  | 'logs';
 
+export interface AdminAccessCheck {
+  isAdmin: boolean;
+  configured: boolean;
+  uid: string | null;
+  emailVerified: boolean;
+  role: 'admin' | 'user';
+}
+
+export interface AdminHourlyBucket {
+  hourLabel: string;
+  hourKey: string;
+  apiRequests: number;
+  apiErrors: number;
+  aiCalls: number;
+  aiErrors: number;
+  mediaEvents: number;
+}
+
+export interface AdminErrorEntry {
+  id: string;
+  timestampIso: string;
+  source: 'api' | 'gemini' | 'cloudinary' | 'client';
+  code: string;
+  message: string;
+  route: string;
+  status?: number;
+}
+
+export interface AdminOverviewMetrics {
+  startedAtIso: string;
+  uptimeSeconds: number;
+  services: {
+    geminiConfigured: boolean;
+    cloudinaryConfigured: boolean;
+    cloudinaryWarnings: string[];
+    firebaseProjectId: string | null;
+    sparkPlanMode: boolean;
+  };
+  http: {
+    totalRequests: number;
+    status2xx: number;
+    status3xx: number;
+    status4xx: number;
+    status5xx: number;
+    avgLatencyMs: number;
+  };
+  ai: {
+    totalCalls: number;
+    successCalls: number;
+    errorCalls: number;
+    errorRatePercent: number;
+    avgLatencyMs: number;
+    estimatedCostUsd: number;
+    costIsEstimate: boolean;
+  };
+  media: {
+    signUploadOk: number;
+    signUploadError: number;
+    deleteOk: number;
+    deleteError: number;
+    byType: Record<string, number>;
+  };
+  timeline: AdminHourlyBucket[];
+  privacyGuarantees: {
+    privateJournalsHidden: boolean;
+    privateConversationsHidden: boolean;
+    privateVaultEncryptedAndHidden: boolean;
+    sparkPlanMode: boolean;
+  };
+}
+
+export interface AdminAiMetrics {
+  geminiConfigured: boolean;
+  startedAtIso: string;
+  uptimeSeconds: number;
+  totalCalls: number;
+  successCalls: number;
+  errorCalls: number;
+  errorRatePercent: number;
+  avgLatencyMs: number;
+  estimatedInputTokens: number;
+  estimatedOutputTokens: number;
+  estimatedCostUsd: number;
+  costIsEstimate: boolean;
+  endpoints: Array<{
+    endpoint: string;
+    model: string;
+    calls: number;
+    successes: number;
+    errors: number;
+    avgLatencyMs: number;
+    maxLatencyMs: number;
+    estimatedInputTokens: number;
+    estimatedOutputTokens: number;
+    estimatedCostUsd: number;
+    lastCallIso: string | null;
+  }>;
+  recentErrors: AdminErrorEntry[];
+  timeline: AdminHourlyBucket[];
+  note: string;
+}
+
+export interface AdminMediaMetrics {
+  cloudinaryConfigured: boolean;
+  cloudinaryWarnings: string[];
+  startedAtIso: string;
+  uptimeSeconds: number;
+  events: {
+    signUploadOk: number;
+    signUploadError: number;
+    deleteOk: number;
+    deleteError: number;
+    statusChecks: number;
+    byType: Record<string, number>;
+    recentErrors: AdminErrorEntry[];
+  };
+  timeline: AdminHourlyBucket[];
+  usage: {
+    available: boolean;
+    reason?: string;
+    plan?: string;
+    lastUpdated?: string;
+    creditsUsage?: number;
+    creditsLimit?: number;
+    creditsUsedPercent?: number;
+    storageBytes?: number;
+    storageLimitBytes?: number;
+    bandwidthBytes?: number;
+    bandwidthLimitBytes?: number;
+    transformations?: number;
+    objects?: number;
+    resources?: number;
+    derivedResources?: number;
+  };
+}
+
+export interface AdminSystemHealth {
+  status: 'healthy' | 'degraded';
+  startedAtIso: string;
+  uptimeSeconds: number;
+  nodeVersion: string;
+  memory: {
+    rssBytes: number;
+    heapUsedBytes: number;
+    heapTotalBytes: number;
+    externalBytes: number;
+  };
+  services: {
+    geminiConfigured: boolean;
+    cloudinaryConfigured: boolean;
+    cloudinaryWarnings: string[];
+    firebaseProjectId: string | null;
+    sparkPlanMode: boolean;
+  };
+  http: {
+    totalRequests: number;
+    status2xx: number;
+    status3xx: number;
+    status4xx: number;
+    status5xx: number;
+    avgLatencyMs: number;
+  };
+  routes: Array<{
+    route: string;
+    calls: number;
+    errors: number;
+    avgLatencyMs: number;
+    lastStatus: number;
+    lastSeenIso: string;
+  }>;
+  timeline: AdminHourlyBucket[];
+  recentApiFailures: AdminErrorEntry[];
+  recentErrors: AdminErrorEntry[];
+  firestoreNote: string;
+}
+
+export interface AccountControlDoc {
+  id: string;
+  uid: string;
+  status: 'active' | 'suspended';
+  reason?: string;
+  updatedBy: string;
+  updatedByEmail?: string;
+  updatedAt?: unknown;
+}
+
+export interface AdminAuditLogDoc {
+  id: string;
+  adminUid: string;
+  adminEmail?: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  details?: string;
+  createdAt?: unknown;
+}
+
+export interface AdminReportDoc {
+  id: string;
+  reporterId: string;
+  targetType: 'journal' | 'comment' | 'user' | 'group' | 'group_post' | 'story';
+  targetId: string;
+  targetAuthorId?: string;
+  reason: string;
+  details?: string;
+  status: 'open' | 'reviewing' | 'resolved' | 'dismissed';
+  adminNote?: string;
+  resolutionAction?: string;
+  reviewedBy?: string;
+  reviewedAt?: unknown;
+  createdAt?: unknown;
+}

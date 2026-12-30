@@ -18,6 +18,16 @@ service cloud.firestore {
     function isVerifiedOwner(userId) {
       return isVerifiedUser() && request.auth.uid == userId;
     }
+    // Strict fail-closed administrator check:
+    // Requires verified email AND either a trusted custom claim (admin == true)
+    // OR an immutable adminRoles/{uid} doc created only out-of-band in Firebase Console.
+    // Normal clients can NEVER create, update, or delete adminRoles documents.
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.admin == true
+        || exists(/databases/$(database)/documents/adminRoles/$(request.auth.uid))
+      );
+    }
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -708,7 +718,7 @@ service cloud.firestore {
     // ---------- Public Profiles (opt-in, never contains email/PII) ----------
     match /publicProfiles/{profileId} {
       allow get: if isVerifiedUser() && isValidId(profileId);
-      allow list: if isVerifiedUser() && (resource.data.isDiscoverable == true || resource.data.ownerId == request.auth.uid);
+      allow list: if isVerifiedUser() && (resource.data.isDiscoverable == true || resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedOwner(profileId)
         && isValidId(profileId)
         && incoming().ownerId == profileId
@@ -758,7 +768,7 @@ service cloud.firestore {
           (request.auth.uid == existing().authorId && incoming().updatedAt == request.time)
           || incoming().diff(existing()).affectedKeys().hasOnly(['likeCount', 'commentCount', 'bookmarkCount', 'updatedAt'])
         );
-      allow delete: if isVerifiedUser() && isValidId(postId) && existing().authorId == request.auth.uid;
+      allow delete: if isVerifiedUser() && isValidId(postId) && (existing().authorId == request.auth.uid || isAdmin());
 
       match /likes/{likerId} {
         allow get, list: if isVerifiedUser();
@@ -779,6 +789,7 @@ service cloud.firestore {
         allow delete: if isVerifiedUser() && (
           existing().authorId == request.auth.uid
           || get(/databases/$(database)/documents/publicJournals/$(postId)).data.authorId == request.auth.uid
+          || isAdmin()
         );
       }
     }
@@ -846,8 +857,8 @@ service cloud.firestore {
         return exists(/databases/$(database)/documents/communityGroups/$(groupId)/members/$(request.auth.uid));
       }
 
-      allow get: if isVerifiedUser() && (resource.data.visibility == 'public' || isGroupStaff() || isGroupMember());
-      allow list: if isVerifiedUser() && (resource.data.visibility == 'public' || request.auth.uid == resource.data.creatorId || request.auth.uid in resource.data.adminIds);
+      allow get: if isVerifiedUser() && (resource.data.visibility == 'public' || isGroupStaff() || isGroupMember() || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.visibility == 'public' || request.auth.uid == resource.data.creatorId || request.auth.uid in resource.data.adminIds || isAdmin());
       allow create: if isVerifiedUser()
         && isValidId(groupId)
         && incoming().creatorId == request.auth.uid
@@ -864,7 +875,7 @@ service cloud.firestore {
         isGroupStaffExisting()
         || incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'postCount', 'updatedAt'])
       );
-      allow delete: if isVerifiedUser() && existing().creatorId == request.auth.uid;
+      allow delete: if isVerifiedUser() && (existing().creatorId == request.auth.uid || isAdmin());
 
       match /members/{memberId} {
         allow get, list: if isVerifiedUser();
@@ -880,6 +891,7 @@ service cloud.firestore {
         allow delete: if isVerifiedUser() && (
           memberId == request.auth.uid
           || request.auth.uid in get(/databases/$(database)/documents/communityGroups/$(groupId)).data.adminIds
+          || isAdmin()
         );
       }
 
@@ -902,6 +914,7 @@ service cloud.firestore {
           existing().authorId == request.auth.uid
           || request.auth.uid in get(/databases/$(database)/documents/communityGroups/$(groupId)).data.adminIds
           || request.auth.uid in get(/databases/$(database)/documents/communityGroups/$(groupId)).data.moderatorIds
+          || isAdmin()
         );
 
         match /comments/{commentId} {
@@ -915,6 +928,7 @@ service cloud.firestore {
           allow delete: if isVerifiedUser() && (
             existing().authorId == request.auth.uid
             || request.auth.uid in get(/databases/$(database)/documents/communityGroups/$(groupId)).data.adminIds
+            || isAdmin()
           );
         }
       }
@@ -931,7 +945,7 @@ service cloud.firestore {
             || exists(/databases/$(database)/documents/friendships/$(data.authorId + '_' + request.auth.uid))
           ));
       }
-      allow get: if isVerifiedUser() && canReadStory(resource.data);
+      allow get: if isVerifiedUser() && (canReadStory(resource.data) || (isAdmin() && resource.data.audience == 'public'));
       allow list: if isVerifiedUser() && (
         resource.data.audience == 'public'
         || resource.data.authorId == request.auth.uid
@@ -952,7 +966,10 @@ service cloud.firestore {
         existing().authorId == request.auth.uid
         || incoming().diff(existing()).affectedKeys().hasOnly(['reactionCount', 'updatedAt'])
       );
-      allow delete: if isVerifiedUser() && existing().authorId == request.auth.uid;
+      allow delete: if isVerifiedUser() && (
+        existing().authorId == request.auth.uid
+        || (isAdmin() && existing().audience == 'public')
+      );
 
       match /reactions/{reactorId} {
         allow get, list: if isVerifiedUser();
@@ -978,9 +995,10 @@ service cloud.firestore {
       }
     }
 
-    // ---------- Moderation Reports (reporter-private) ----------
+    // ---------- Moderation Reports (reporter-private or admin review) ----------
     match /reports/{reportId} {
-      allow get, list: if isVerifiedUser() && resource.data.reporterId == request.auth.uid;
+      allow get: if isVerifiedUser() && (resource.data.reporterId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.reporterId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser()
         && isValidId(reportId)
         && incoming().reporterId == request.auth.uid
@@ -988,6 +1006,73 @@ service cloud.firestore {
         && incoming().targetId is string && incoming().targetId.size() <= 128
         && incoming().reason is string && incoming().reason.size() >= 1 && incoming().reason.size() <= 120
         && incoming().status == 'open'
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(reportId)
+        && incoming().reporterId == existing().reporterId
+        && incoming().targetType == existing().targetType
+        && incoming().targetId == existing().targetId
+        && incoming().reason == existing().reason
+        && incoming().createdAt == existing().createdAt
+        && incoming().status in ['open', 'reviewing', 'resolved', 'dismissed']
+        && (!('adminNote' in incoming()) || (incoming().adminNote is string && incoming().adminNote.size() <= 800))
+        && (!('resolutionAction' in incoming()) || (incoming().resolutionAction is string && incoming().resolutionAction.size() <= 120))
+        && (!('reviewedBy' in incoming()) || (incoming().reviewedBy is string && incoming().reviewedBy == request.auth.uid))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'resolutionAction', 'reviewedBy', 'reviewedAt']);
+      allow delete: if false;
+    }
+
+    // ================================================================
+    // ADMIN RBAC, ACCOUNT CONTROLS & IMMUTABLE AUDIT LOGS
+    // Private user subcollections (journals, conversations, memories,
+    // vaultConfig, vaultItems) remain strictly owner-only above.
+    // ================================================================
+
+    // Immutable admin role registry (populated ONLY via Firebase Console or trusted owner process)
+    match /adminRoles/{roleUid} {
+      allow get: if isVerifiedOwner(roleUid);
+      allow list, create, update, delete: if false;
+    }
+
+    // Non-sensitive account status flags for suspension / reactivation (no passwords or private content)
+    match /accountControls/{targetUid} {
+      allow get: if isVerifiedOwner(targetUid) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(targetUid)
+        && incoming().keys().hasAll(['uid', 'status', 'updatedBy', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'status', 'reason', 'updatedBy', 'updatedByEmail', 'updatedAt'])
+        && incoming().uid == targetUid
+        && incoming().status in ['active', 'suspended']
+        && (!('reason' in incoming()) || (incoming().reason is string && incoming().reason.size() <= 500))
+        && incoming().updatedBy == request.auth.uid
+        && (!('updatedByEmail' in incoming()) || (incoming().updatedByEmail is string && incoming().updatedByEmail.size() <= 200))
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(targetUid)
+        && incoming().uid == existing().uid
+        && incoming().status in ['active', 'suspended']
+        && (!('reason' in incoming()) || (incoming().reason is string && incoming().reason.size() <= 500))
+        && incoming().updatedBy == request.auth.uid
+        && (!('updatedByEmail' in incoming()) || (incoming().updatedByEmail is string && incoming().updatedByEmail.size() <= 200))
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reason', 'updatedBy', 'updatedByEmail', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Immutable append-only administrator activity logs
+    match /adminAuditLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(logId)
+        && incoming().keys().hasAll(['adminUid', 'action', 'targetType', 'targetId', 'createdAt'])
+        && incoming().keys().hasOnly(['adminUid', 'adminEmail', 'action', 'targetType', 'targetId', 'details', 'createdAt'])
+        && incoming().adminUid == request.auth.uid
+        && (!('adminEmail' in incoming()) || (incoming().adminEmail is string && incoming().adminEmail.size() <= 200))
+        && incoming().action is string && incoming().action.size() >= 1 && incoming().action.size() <= 80
+        && incoming().targetType is string && incoming().targetType.size() >= 1 && incoming().targetType.size() <= 60
+        && incoming().targetId is string && incoming().targetId.size() >= 1 && incoming().targetId.size() <= 160
+        && (!('details' in incoming()) || (incoming().details is string && incoming().details.size() <= 800))
         && incoming().createdAt == request.time;
       allow update, delete: if false;
     }

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -23,6 +23,7 @@ import {
   Plus,
   Search,
   Settings,
+  Shield,
   Sun,
   Trash2,
   Users,
@@ -33,6 +34,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
 import { useToast } from '../contexts/ToastContext';
 import { deleteConversation, updateConversationMeta } from '../lib/firestore';
+import { checkAdminAccess } from '../lib/admin';
 import { SEASON_CONFIGS } from '../lib/theme';
 import type { Conversation, NavSection } from '../types';
 import { SafeImage } from './SafeImage';
@@ -60,6 +62,7 @@ interface SidebarProps {
   onOpenConversation: (conversationId: string) => void;
   onNewChat: () => void;
   onOpenJournal: (journalId: string) => void;
+  onOpenAdmin?: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -96,6 +99,7 @@ export function Sidebar({
   onOpenConversation,
   onNewChat,
   onOpenJournal,
+  onOpenAdmin,
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
@@ -108,6 +112,25 @@ export function Sidebar({
   const [menuId, setMenuId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
+  const [isAdmin, setIsAdmin] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    if (!user?.uid || !user.emailVerified) {
+      setIsAdmin(false);
+      return;
+    }
+    checkAdminAccess()
+      .then((res) => {
+        if (active) setIsAdmin(Boolean(res.isAdmin));
+      })
+      .catch(() => {
+        if (active) setIsAdmin(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user?.uid, user?.emailVerified]);
 
   const isDark =
     settings.theme === 'dark' ||
@@ -492,6 +515,21 @@ export function Sidebar({
 
         {renderNavGroup('reflect', 'Reflect')}
         {renderNavGroup('utility', 'Workspace')}
+        {isAdmin && onOpenAdmin && (
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                onOpenAdmin();
+                onCloseMobile();
+              }}
+              className="w-full flex items-center gap-3 px-3 py-1.5 rounded-lg text-sm font-medium text-[#6B4E9B] dark:text-[#C4B0EE] hover:bg-[#F1EBFA] dark:hover:bg-[#2B223C] transition-colors whitespace-nowrap"
+            >
+              <Shield className="w-4 h-4 shrink-0" />
+              <span className="truncate">Admin Dashboard</span>
+            </button>
+          </div>
+        )}
       </nav>
 
       <div className="p-3 border-t border-[#E6E2DA] dark:border-[#2A302C] space-y-2">

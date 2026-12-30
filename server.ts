@@ -25,6 +25,15 @@ import {
   isCloudinaryConfigured,
 } from './server/cloudinary.ts';
 import { attachLiveVoiceServer, listSupportedLiveVoices } from './server/liveVoice.ts';
+import { getAdminCheckResponse, requireAdmin } from './server/adminAuth.ts';
+import {
+  apiTelemetryMiddleware,
+  fetchCloudinaryUsage,
+  getTelemetrySnapshot,
+  recordAiCall,
+  recordAppError,
+  recordMediaEvent,
+} from './server/monitoring.ts';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -39,6 +48,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
 });
+app.use('/api', apiTelemetryMiddleware);
 
 const MAX_VIDEO_BYTES = 45 * 1024 * 1024; // 45 MB limit for inline multimodal analysis
 const MAX_AUDIO_BYTES = 15 * 1024 * 1024; // 15 MB limit for transcription
@@ -198,6 +208,7 @@ app.get('/api/health', (_req: Request, res: Response) => {
 
 // Cloudinary media storage endpoints (signed server-side; API secret never sent to client)
 app.get('/api/media/status', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+  recordMediaEvent({ action: 'status_check', ok: true });
   res.json(getCloudinaryStatus());
 });
 
@@ -247,9 +258,12 @@ app.post(
         mediaId: parsed.data.mediaId,
         mediaType: parsed.data.mediaType,
       });
+      recordMediaEvent({ action: 'sign_upload', mediaType: parsed.data.mediaType, ok: true });
       res.json(signed);
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Could not sign upload.' });
+      const message = err instanceof Error ? err.message : 'Could not sign upload.';
+      recordMediaEvent({ action: 'sign_upload', mediaType: parsed.data.mediaType, ok: false, errorMessage: message });
+      res.status(400).json({ error: message });
     }
   }
 );
@@ -306,12 +320,13 @@ app.post(
         publicId: parsed.data.publicId,
         resourceType: parsed.data.resourceType,
       });
+      recordMediaEvent({ action: 'delete', ok: true });
       res.json({ ok: true, result: result.result });
     } catch (err) {
       const statusCode = (err as Error & { statusCode?: number }).statusCode || 500;
-      res.status(statusCode).json({
-        error: err instanceof Error ? err.message : 'Could not delete media from Cloudinary.',
-      });
+      const message = err instanceof Error ? err.message : 'Could not delete media from Cloudinary.';
+      recordMediaEvent({ action: 'delete', ok: false, errorMessage: message });
+      res.status(statusCode).json({ error: message });
     }
   }
 );
@@ -430,6 +445,9 @@ app.post('/api/ai/chat', requireAuth, rateLimit(30), async (req: AuthenticatedRe
     }
   };
 
+  const aiStartMs = Date.now();
+  const inputChars = messages.reduce((sum, m) => sum + m.content.length, 0) + systemInstruction.length;
+
   try {
     const stream = await ai.interactions.create({
       model: 'gemini-helium',
@@ -450,12 +468,29 @@ app.post('/api/ai/chat', requireAuth, rateLimit(30), async (req: AuthenticatedRe
         sendEvent({ type: 'done', text: fullText });
       }
     }
+    recordAiCall({
+      endpoint: '/api/ai/chat',
+      model: 'gemini-helium',
+      latencyMs: Date.now() - aiStartMs,
+      ok: true,
+      inputChars,
+      outputChars: fullText.length,
+    });
     if (!closed) {
       sendEvent({ type: 'done', text: fullText });
       res.end();
     }
   } catch (err) {
     const info = normalizeGeminiError(err);
+    recordAiCall({
+      endpoint: '/api/ai/chat',
+      model: 'gemini-helium',
+      latencyMs: Date.now() - aiStartMs,
+      ok: false,
+      errorCode: info.code,
+      errorMessage: info.message,
+      inputChars,
+    });
     console.error('Chat stream error:', info.code, info.message);
     sendEvent({ type: 'error', error: info.message, code: info.code });
     if (!res.writableEnded) res.end();
@@ -592,6 +627,9 @@ app.post(
       }
     };
 
+    const aiStartMs = Date.now();
+    const inputChars = messages.reduce((sum, m) => sum + m.content.length, 0) + systemInstruction.length;
+
     try {
       const stream = await ai.interactions.create({
         model: 'gemini-helium',
@@ -612,12 +650,29 @@ app.post(
           sendEvent({ type: 'done', text: fullText });
         }
       }
+      recordAiCall({
+        endpoint: '/api/ai/chat-with-attachment',
+        model: 'gemini-helium',
+        latencyMs: Date.now() - aiStartMs,
+        ok: true,
+        inputChars,
+        outputChars: fullText.length,
+      });
       if (!closed) {
         sendEvent({ type: 'done', text: fullText });
         res.end();
       }
     } catch (err) {
       const info = normalizeGeminiError(err);
+      recordAiCall({
+        endpoint: '/api/ai/chat-with-attachment',
+        model: 'gemini-helium',
+        latencyMs: Date.now() - aiStartMs,
+        ok: false,
+        errorCode: info.code,
+        errorMessage: info.message,
+        inputChars,
+      });
       console.error('Chat attachment stream error:', info.code, info.message);
       sendEvent({ type: 'error', error: info.message, code: info.code });
       if (!res.writableEnded) res.end();
@@ -652,6 +707,7 @@ app.post('/api/ai/generate-journal', requireAuth, rateLimit(15), async (req: Aut
     .map((m) => `${m.role === 'user' ? 'User' : 'Companion'}: ${m.content}`)
     .join('\n\n');
 
+  const aiStartMs = Date.now();
   try {
     const interaction = await withRetry(() =>
       ai.interactions.create({
@@ -683,6 +739,15 @@ ${transcript}`,
       })
     );
 
+    recordAiCall({
+      endpoint: '/api/ai/generate-journal',
+      model: 'gemini-helium',
+      latencyMs: Date.now() - aiStartMs,
+      ok: true,
+      inputChars: transcript.length + 320,
+      outputChars: (interaction.output_text || '').length,
+    });
+
     const result = extractJsonFromText<{
       title: string;
       content: string;
@@ -699,6 +764,15 @@ ${transcript}`,
     });
   } catch (err) {
     const info = normalizeGeminiError(err);
+    recordAiCall({
+      endpoint: '/api/ai/generate-journal',
+      model: 'gemini-helium',
+      latencyMs: Date.now() - aiStartMs,
+      ok: false,
+      errorCode: info.code,
+      errorMessage: info.message,
+      inputChars: transcript.length + 320,
+    });
     res.status(info.status).json({ error: info.message, code: info.code });
   }
 });
@@ -1018,6 +1092,7 @@ app.post(
       return;
     }
 
+    const aiStartMs = Date.now();
     try {
       const cleanMime = file.mimetype.split(';')[0].trim() || 'audio/webm';
       const interaction = await withRetry(() =>
@@ -1038,9 +1113,26 @@ app.post(
         })
       );
 
-      res.json({ transcript: (interaction.output_text || '').trim() });
+      const transcript = (interaction.output_text || '').trim();
+      recordAiCall({
+        endpoint: '/api/ai/transcribe',
+        model: 'gemini-3.5-transcribe',
+        latencyMs: Date.now() - aiStartMs,
+        ok: true,
+        inputChars: Math.round(file.buffer.length / 8),
+        outputChars: transcript.length,
+      });
+      res.json({ transcript });
     } catch (err) {
       const info = normalizeGeminiError(err);
+      recordAiCall({
+        endpoint: '/api/ai/transcribe',
+        model: 'gemini-3.5-transcribe',
+        latencyMs: Date.now() - aiStartMs,
+        ok: false,
+        errorCode: info.code,
+        errorMessage: info.message,
+      });
       console.error('Transcription error:', info.code, info.message);
       res.status(info.status).json({ error: info.message, code: info.code });
     }
@@ -1064,6 +1156,7 @@ app.post('/api/ai/tts', requireAuth, rateLimit(20), async (req: AuthenticatedReq
     return;
   }
 
+  const aiStartMs = Date.now();
   try {
     const interaction = await withRetry(() =>
       audioAi.interactions.create({
@@ -1095,9 +1188,27 @@ app.post('/api/ai/tts', requireAuth, rateLimit(20), async (req: AuthenticatedReq
 
     const audioData = interaction.output_audio?.data;
     if (!audioData) {
+      recordAiCall({
+        endpoint: '/api/ai/tts',
+        model: 'gemini-3.8-flash-lite-tts',
+        latencyMs: Date.now() - aiStartMs,
+        ok: false,
+        errorCode: 'EMPTY_AUDIO',
+        errorMessage: 'No audio returned by speech service.',
+        inputChars: parsed.data.text.length,
+      });
       res.status(502).json({ error: 'No audio was returned by the speech service.' });
       return;
     }
+
+    recordAiCall({
+      endpoint: '/api/ai/tts',
+      model: 'gemini-3.8-flash-lite-tts',
+      latencyMs: Date.now() - aiStartMs,
+      ok: true,
+      inputChars: parsed.data.text.length,
+      outputChars: Math.round(audioData.length / 8),
+    });
 
     res.json({
       audioBase64: audioData,
@@ -1105,6 +1216,15 @@ app.post('/api/ai/tts', requireAuth, rateLimit(20), async (req: AuthenticatedReq
     });
   } catch (err) {
     const info = normalizeGeminiError(err);
+    recordAiCall({
+      endpoint: '/api/ai/tts',
+      model: 'gemini-3.8-flash-lite-tts',
+      latencyMs: Date.now() - aiStartMs,
+      ok: false,
+      errorCode: info.code,
+      errorMessage: info.message,
+      inputChars: parsed.data.text.length,
+    });
     console.error('TTS error:', info.code, info.message);
     res.status(info.status).json({ error: info.message, code: info.code });
   }
@@ -2181,6 +2301,7 @@ CRITICAL GROUNDING & SAFETY RULES:
 7. Include exact citation record IDs in citedRecordIds (only IDs present in the Verified Stored Records above).
 8. Provide 2-3 helpful short followUpSuggestions. Keep speechReply concise (1-2 warm spoken sentences, no markdown) for voice playback.`;
 
+  const aiStartMs = Date.now();
   try {
     const interaction = await withRetry(() =>
       ai.interactions.create({
@@ -2245,9 +2366,26 @@ CRITICAL GROUNDING & SAFETY RULES:
         },
       })
     );
+    recordAiCall({
+      endpoint: '/api/ai/buddy',
+      model: 'gemini-helium',
+      latencyMs: Date.now() - aiStartMs,
+      ok: true,
+      inputChars: prompt.length,
+      outputChars: (interaction.output_text || '').length,
+    });
     res.json(extractJsonFromText(interaction.output_text));
   } catch (err) {
     const info = normalizeGeminiError(err);
+    recordAiCall({
+      endpoint: '/api/ai/buddy',
+      model: 'gemini-helium',
+      latencyMs: Date.now() - aiStartMs,
+      ok: false,
+      errorCode: info.code,
+      errorMessage: info.message,
+      inputChars: prompt.length,
+    });
     res.status(info.status).json({ error: info.message, code: info.code });
   }
 });
@@ -2263,10 +2401,130 @@ app.get('/api/voice/voices', requireAuth, async (_req: AuthenticatedRequest, res
   }
 });
 
+// ================================================================
+// SOLIS ADMIN DASHBOARD API (Strict Fail-Closed Server-Side RBAC)
+// Never exposes private journals, private chats, or Private Vault data.
+// Never uses IAM-requiring Firebase Admin Firestore/Auth calls (Spark-safe).
+// ================================================================
+app.get('/api/admin/me', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  res.json(getAdminCheckResponse(req.user));
+});
+
+app.get('/api/admin/overview', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+  const snap = getTelemetrySnapshot();
+  res.json({
+    startedAtIso: snap.startedAtIso,
+    uptimeSeconds: snap.uptimeSeconds,
+    services: snap.services,
+    http: snap.http,
+    ai: {
+      totalCalls: snap.ai.totalCalls,
+      successCalls: snap.ai.successCalls,
+      errorCalls: snap.ai.errorCalls,
+      errorRatePercent: snap.ai.errorRatePercent,
+      avgLatencyMs: snap.ai.avgLatencyMs,
+      estimatedCostUsd: snap.ai.estimatedCostUsd,
+      costIsEstimate: true,
+    },
+    media: {
+      signUploadOk: snap.media.signUploadOk,
+      signUploadError: snap.media.signUploadError,
+      deleteOk: snap.media.deleteOk,
+      deleteError: snap.media.deleteError,
+      byType: snap.media.byType,
+    },
+    timeline: snap.timeline,
+    privacyGuarantees: {
+      privateJournalsHidden: true,
+      privateConversationsHidden: true,
+      privateVaultEncryptedAndHidden: true,
+      sparkPlanMode: true,
+    },
+  });
+});
+
+app.get('/api/admin/ai-metrics', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+  const snap = getTelemetrySnapshot();
+  res.json({
+    geminiConfigured: snap.services.geminiConfigured,
+    startedAtIso: snap.startedAtIso,
+    uptimeSeconds: snap.uptimeSeconds,
+    ...snap.ai,
+    timeline: snap.timeline,
+    note: 'Token counts and USD costs are approximate estimates derived from server-observed character lengths during the current server process lifetime (no prompts or private contents are logged).',
+  });
+});
+
+app.get('/api/admin/media-metrics', requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {
+  const snap = getTelemetrySnapshot();
+  const usage = await fetchCloudinaryUsage();
+  res.json({
+    cloudinaryConfigured: snap.services.cloudinaryConfigured,
+    cloudinaryWarnings: snap.services.cloudinaryWarnings,
+    startedAtIso: snap.startedAtIso,
+    uptimeSeconds: snap.uptimeSeconds,
+    events: snap.media,
+    timeline: snap.timeline,
+    usage,
+  });
+});
+
+app.get('/api/admin/system-health', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+  const snap = getTelemetrySnapshot();
+  res.json({
+    status: snap.http.status5xx > 10 ? 'degraded' : 'healthy',
+    startedAtIso: snap.startedAtIso,
+    uptimeSeconds: snap.uptimeSeconds,
+    nodeVersion: snap.nodeVersion,
+    memory: snap.memory,
+    services: snap.services,
+    http: snap.http,
+    routes: snap.routes,
+    timeline: snap.timeline,
+    recentApiFailures: snap.recentApiFailures,
+    recentErrors: snap.recentErrors,
+    firestoreNote:
+      'Server-side Admin SDK Firestore access is intentionally disabled on the free Spark plan. Live Firestore connectivity is verified directly by the authenticated admin client under strict isAdmin() security rules.',
+  });
+});
+
+const clientErrorSchema = z.object({
+  message: z.string().min(1).max(240),
+  code: z.string().max(48).optional(),
+  route: z.string().max(120).optional(),
+});
+
+app.post(
+  '/api/admin/client-error',
+  requireAuth,
+  rateLimit(15),
+  (req: AuthenticatedRequest, res: Response) => {
+    const parsed = clientErrorSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid error report.' });
+      return;
+    }
+    recordAppError({
+      source: 'client',
+      code: parsed.data.code || 'CLIENT_ERROR',
+      message: parsed.data.message,
+      route: parsed.data.route || '/',
+    });
+    res.json({ ok: true });
+  }
+);
+
 // Global error handler for API
-app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+app.use('/api', (err: unknown, req: Request, res: Response, _next: NextFunction) => {
   console.error('Unhandled API error:', err);
   const msg = err instanceof Error ? err.message : 'Internal server error';
+  recordAppError({
+    source: 'api',
+    code: 'UNHANDLED_EXCEPTION',
+    message: msg,
+    route: req.path || '/api',
+    status: 500,
+  });
   res.status(500).json({ error: msg });
 });
 
