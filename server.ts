@@ -331,20 +331,20 @@ app.post(
   }
 );
 
-// Modular AI Avatar capability descriptor (future-ready interface, no fake avatar simulation)
+// Free MIT-licensed real-time 3D AI Avatar capability descriptor
 app.get('/api/ai/avatar-capability', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
   res.json({
-    configured: false,
-    provider: null,
+    configured: true,
+    provider: 'threejs-talkinghead-headaudio-mit',
     capabilities: {
-      animatedExpressions: false,
+      animatedExpressions: true,
       voiceInteraction: true,
-      lipSync: false,
-      facialMovement: false,
-      naturalGestures: false,
+      lipSync: true,
+      facialMovement: true,
+      naturalGestures: true,
     },
     notes:
-      'Voice input (speech-to-text) and spoken responses (text-to-speech) are active. An expressive real-time avatar can be connected later via a compatible Live WebRTC avatar provider.',
+      'Solis AI Video Conference is active using 100% free MIT-licensed open-source technologies: Three.js (3D rendering), @met4citizen/talkinghead (rigged GLB & Mixamo-compatible gesture engine), @met4citizen/headaudio (real-time AudioWorklet Oculus viseme lip-sync), and the Gemini Live API free tier.',
   });
 });
 
@@ -2292,6 +2292,7 @@ CRITICAL GROUNDING & SAFETY RULES:
    - open_conversation (params: conversationId)
    - open_journal (params: journalId)
    - open_voice (params: prompt optional)
+   - open_video (params: prompt optional — launches Solis AI Video Conference with 3D avatar)
    - open_date (params: date YYYY-MM-DD)
    - open_theme_studio (params: route="settings")
    - create_journal_draft (requiresConfirmation=true; params: title, content, date optional, mood optional)
@@ -2335,6 +2336,7 @@ CRITICAL GROUNDING & SAFETY RULES:
                         'open_conversation',
                         'open_journal',
                         'open_voice',
+                        'open_video',
                         'open_date',
                         'open_theme_studio',
                         'create_journal_draft',

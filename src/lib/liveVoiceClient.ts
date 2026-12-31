@@ -1,3 +1,6 @@
+import { HeadAudio } from '@met4citizen/headaudio';
+import type { OculusVisemeState } from '../types';
+
 export type LiveVoiceState =
   | 'idle'
   | 'connecting'
@@ -31,6 +34,7 @@ export interface LiveVoiceStartOptions {
   recentMessages?: Array<{ role: 'user' | 'assistant'; content: string }>;
   initialVolume?: number;
   recordUserAudio?: boolean;
+  enableHeadAudioVisemes?: boolean;
 }
 
 export interface LiveVoiceCallbacks {
@@ -42,7 +46,13 @@ export interface LiveVoiceCallbacks {
   onTurnComplete?: () => void;
   onInterrupted?: () => void;
   onError?: (error: { message: string; code?: string; fatal?: boolean }) => void;
-  onAudioLevel?: (level: { mic: number; ai: number; bars: number[] }) => void;
+  onAudioLevel?: (level: {
+    mic: number;
+    ai: number;
+    bars: number[];
+    viseme?: OculusVisemeState;
+  }) => void;
+  onVisemeEngineReady?: (engine: 'headaudio' | 'analyser') => void;
   onRecordingReady?: (blob: Blob) => void;
 }
 
@@ -126,6 +136,10 @@ export class LiveVoiceClient {
   private mediaRecorder: MediaRecorder | null = null;
   private recordedChunks: Blob[] = [];
   private lastUserSpeechAt = 0;
+  private headAudioNode: HeadAudio | null = null;
+  private headAudioReady = false;
+  private headAudioVisemes: Record<string, number> = {};
+  private lastMeterTime = 0;
 
   constructor(callbacks: LiveVoiceCallbacks) {
     this.callbacks = callbacks;
@@ -306,12 +320,43 @@ export class LiveVoiceClient {
       this.outputGain.gain.value = this.volume;
       this.outputAnalyser = this.outputCtx.createAnalyser();
       this.outputAnalyser.fftSize = 128;
-      this.outputAnalyser.smoothingTimeConstant = 0.72;
+      this.outputAnalyser.smoothingTimeConstant = 0.68;
       this.outputGain.connect(this.outputAnalyser);
       this.outputAnalyser.connect(this.outputCtx.destination);
     }
     if (this.outputCtx.state === 'suspended') {
       await this.outputCtx.resume().catch(() => {});
+    }
+
+    // Optional MIT-licensed @met4citizen/headaudio AudioWorklet for real-time 15-viseme lip-sync
+    if (this.options?.enableHeadAudioVisemes && !this.headAudioNode && this.outputCtx && this.outputGain) {
+      try {
+        if (this.outputCtx.audioWorklet) {
+          await this.outputCtx.audioWorklet.addModule('/avatar-sdk/headworklet.min.mjs');
+          const node = new HeadAudio(this.outputCtx, {
+            visemeMinMs: 90,
+            parameterData: {
+              vadGateActiveDb: -45,
+              vadGateInactiveDb: -62,
+            },
+          });
+          await node.loadModel('/avatar-sdk/model-en-mixed.bin');
+          node.onvalue = (key: string, value: number) => {
+            this.headAudioVisemes[key] = value;
+          };
+          this.outputGain.connect(node);
+          node.start();
+          this.headAudioNode = node;
+          this.headAudioReady = true;
+          this.callbacks.onVisemeEngineReady?.('headaudio');
+        } else {
+          this.callbacks.onVisemeEngineReady?.('analyser');
+        }
+      } catch {
+        this.headAudioNode = null;
+        this.headAudioReady = false;
+        this.callbacks.onVisemeEngineReady?.('analyser');
+      }
     }
 
     // Wire mic capture -> analyser + PCM processor
@@ -629,10 +674,21 @@ export class LiveVoiceClient {
     if (this.rafId !== null) return;
     const micBins = new Uint8Array(32);
     const aiBins = new Uint8Array(32);
-    const tick = () => {
+    this.lastMeterTime = performance.now();
+    const tick = (now: number) => {
       if (this.stopping) {
         this.rafId = null;
         return;
+      }
+      const dtMs = Math.max(4, Math.min(80, now - this.lastMeterTime));
+      this.lastMeterTime = now;
+
+      if (this.headAudioReady && this.headAudioNode) {
+        try {
+          this.headAudioNode.update(dtMs);
+        } catch {
+          // Non-fatal; fallback analyser continues smoothly
+        }
       }
 
       let micLevel = this.muted || this.paused ? 0 : this.lastMicLevel;
@@ -649,13 +705,85 @@ export class LiveVoiceClient {
         micLevel = Math.max(micLevel * 0.85, maxMic);
       }
 
+      let lowEnergy = 0;
+      let midEnergy = 0;
+      let highEnergy = 0;
       if (this.outputAnalyser && this.aiSpeaking) {
         this.outputAnalyser.getByteFrequencyData(aiBins);
         let sumAi = 0;
         for (let i = 0; i < aiBins.length; i++) {
-          sumAi += aiBins[i] / 255;
+          const v = aiBins[i] / 255;
+          sumAi += v;
+          if (i < 6) lowEnergy += v;
+          else if (i < 16) midEnergy += v;
+          else highEnergy += v;
         }
-        aiLevel = Math.min(1, (sumAi / aiBins.length) * 2.4);
+        aiLevel = Math.min(1, (sumAi / aiBins.length) * 2.6);
+        lowEnergy = Math.min(1, (lowEnergy / 6) * 1.45);
+        midEnergy = Math.min(1, (midEnergy / 10) * 1.85);
+        highEnergy = Math.min(1, (highEnergy / 16) * 2.4);
+      }
+
+      // Build unified real-time Oculus viseme state (HeadAudio neural/prototype model + analyser fallback)
+      const v = this.headAudioVisemes;
+      const haActivity =
+        (v.viseme_aa || 0) +
+        (v.viseme_E || 0) +
+        (v.viseme_I || 0) +
+        (v.viseme_O || 0) +
+        (v.viseme_U || 0) +
+        (v.viseme_FF || 0) +
+        (v.viseme_SS || 0) +
+        (v.viseme_TH || 0) +
+        (v.viseme_DD || 0) +
+        (v.viseme_kk || 0) +
+        (v.viseme_nn || 0) +
+        (v.viseme_RR || 0) +
+        (v.viseme_CH || 0);
+
+      let viseme: OculusVisemeState;
+      if (!this.aiSpeaking) {
+        viseme = { open: 0, wide: 0, round: 0, closed: 0, energy: 0, source: 'idle', raw: {} };
+      } else if (this.headAudioReady && haActivity > 0.04) {
+        const open = Math.min(
+          1,
+          Math.max(
+            (v.viseme_aa || 0) * 1.15,
+            (v.viseme_O || 0) * 0.9,
+            (v.viseme_E || 0) * 0.72,
+            (v.viseme_DD || 0) * 0.45,
+            (v.viseme_kk || 0) * 0.5,
+            (v.viseme_CH || 0) * 0.42
+          )
+        );
+        const wide = Math.min(
+          1,
+          Math.max((v.viseme_I || 0) * 1.1, (v.viseme_E || 0) * 0.85, (v.viseme_SS || 0) * 0.65)
+        );
+        const round = Math.min(
+          1,
+          Math.max((v.viseme_O || 0) * 1.05, (v.viseme_U || 0) * 1.15, (v.viseme_RR || 0) * 0.45)
+        );
+        const closed = Math.min(1, Math.max((v.viseme_PP || 0) * 1.1, (v.viseme_FF || 0) * 0.55));
+        viseme = {
+          open,
+          wide,
+          round,
+          closed,
+          energy: Math.max(aiLevel, Math.min(1, haActivity * 0.65)),
+          source: 'headaudio',
+          raw: { ...v },
+        };
+      } else {
+        viseme = {
+          open: Math.min(1, lowEnergy * 0.75 + midEnergy * 0.45),
+          wide: Math.min(1, midEnergy * 0.82),
+          round: Math.min(1, lowEnergy * 0.65 * (1 - midEnergy * 0.4)),
+          closed: highEnergy > 0.35 && lowEnergy < 0.2 ? 0.55 : 0,
+          energy: aiLevel,
+          source: 'analyser',
+          raw: {},
+        };
       }
 
       // Build combined reactive waveform bars prioritizing active speaker
@@ -670,7 +798,7 @@ export class LiveVoiceClient {
         bars[i] = Math.max(0.1, Math.min(1, raw * boost));
       }
 
-      this.callbacks.onAudioLevel?.({ mic: micLevel, ai: aiLevel, bars });
+      this.callbacks.onAudioLevel?.({ mic: micLevel, ai: aiLevel, bars, viseme });
 
       // Smooth fade of lastMicLevel when quiet
       this.lastMicLevel *= 0.85;
@@ -763,6 +891,17 @@ export class LiveVoiceClient {
         // ignore
       }
       this.outputCtx = null;
+    }
+    if (this.headAudioNode) {
+      try {
+        this.headAudioNode.stop();
+        this.headAudioNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.headAudioNode = null;
+      this.headAudioReady = false;
+      this.headAudioVisemes = {};
     }
     this.outputGain = null;
     this.outputAnalyser = null;

@@ -30,6 +30,7 @@ import {
   RefreshCw,
   Sparkles,
   Phone,
+  Video,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
@@ -85,6 +86,7 @@ import {
 } from '../components/VoiceInputButton';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { VoiceCompanionModal } from '../components/VoiceCompanionModal';
+import { VideoConferenceModal } from '../components/video/VideoConferenceModal';
 import type {
   AvatarCapability,
   ChatAttachmentKind,
@@ -108,6 +110,8 @@ interface CompanionPageProps {
   onSelectConvId?: (id: string | null) => void;
   openVoiceOnMount?: boolean;
   onConsumeOpenVoice?: () => void;
+  openVideoOnMount?: boolean;
+  onConsumeOpenVideo?: () => void;
 }
 
 export function CompanionPage({
@@ -119,6 +123,8 @@ export function CompanionPage({
   onSelectConvId,
   openVoiceOnMount,
   onConsumeOpenVoice,
+  openVideoOnMount,
+  onConsumeOpenVideo,
 }: CompanionPageProps) {
   const { user, profile, settings, saveSettings, appName } = useAuth();
   const {
@@ -150,6 +156,8 @@ export function CompanionPage({
   const [themeModalOpen, setThemeModalOpen] = useState(false);
   const [voiceModalOpen, setVoiceModalOpen] = useState(false);
   const [voiceAutoStart, setVoiceAutoStart] = useState(false);
+  const [videoModalOpen, setVideoModalOpen] = useState(false);
+  const [videoAutoStart, setVideoAutoStart] = useState(false);
   const [suggestUpdateBanner, setSuggestUpdateBanner] = useState(false);
   const [updatingExistingJournal, setUpdatingExistingJournal] = useState(false);
   const [journalUpdatePreview, setJournalUpdatePreview] = useState<{
@@ -290,6 +298,14 @@ export function CompanionPage({
       onConsumeOpenVoice?.();
     }
   }, [openVoiceOnMount, onConsumeOpenVoice]);
+
+  useEffect(() => {
+    if (openVideoOnMount) {
+      setVideoAutoStart(true);
+      setVideoModalOpen(true);
+      onConsumeOpenVideo?.();
+    }
+  }, [openVideoOnMount, onConsumeOpenVideo]);
 
   useEffect(() => {
     if (externalConvId === undefined && conversations.length > 0 && !activeConvId) {
@@ -1312,6 +1328,18 @@ export function CompanionPage({
             >
               <Phone className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Voice Call</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setVideoAutoStart(true);
+                setVideoModalOpen(true);
+              }}
+              title="Start face-to-face 3D AI video conference"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#2F5D50]/40 dark:border-[#6BA894]/40 bg-[#E6EFEC] dark:bg-[#1C2E28] text-[#2F5D50] dark:text-[#6BA894] text-xs font-medium hover:opacity-90 transition-opacity whitespace-nowrap"
+            >
+              <Video className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Video Call</span>
             </button>
             {activeConv && (
               <>
@@ -2379,6 +2407,38 @@ export function CompanionPage({
         onOpenJournal={onOpenJournal}
         onSwitchToText={(cid) => {
           if (cid) setActiveConvId(cid);
+        }}
+        onSwitchToVideo={(cid) => {
+          if (cid) setActiveConvId(cid);
+          setVideoAutoStart(true);
+          setVideoModalOpen(true);
+        }}
+      />
+
+      <VideoConferenceModal
+        open={videoModalOpen}
+        conversation={activeConv}
+        messages={messages}
+        autoStart={videoAutoStart}
+        onClose={() => {
+          setVideoModalOpen(false);
+          setVideoAutoStart(false);
+        }}
+        onConversationCreated={(cid) => {
+          setActiveConvId(cid);
+          void refreshConversations();
+        }}
+        onMessagesChanged={(nextMsgs) => {
+          setMessages(nextMsgs);
+        }}
+        onOpenJournal={onOpenJournal}
+        onSwitchToText={(cid) => {
+          if (cid) setActiveConvId(cid);
+        }}
+        onSwitchToVoice={(cid) => {
+          if (cid) setActiveConvId(cid);
+          setVoiceAutoStart(true);
+          setVoiceModalOpen(true);
         }}
       />
 

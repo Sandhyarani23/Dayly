@@ -15,6 +15,7 @@ import {
   Play,
   RefreshCw,
   SlidersHorizontal,
+  Video,
   Volume2,
   VolumeX,
   X,
@@ -54,6 +55,7 @@ interface VoiceCompanionModalProps {
   onMessagesChanged: (nextMessages: ChatMessage[]) => void;
   onOpenJournal?: (journalId: string) => void;
   onSwitchToText: (conversationId: string | null) => void;
+  onSwitchToVideo?: (conversationId: string | null) => void;
   autoStart?: boolean;
 }
 
@@ -104,6 +106,7 @@ export function VoiceCompanionModal({
   onMessagesChanged,
   onOpenJournal,
   onSwitchToText,
+  onSwitchToVideo,
   autoStart = false,
 }: VoiceCompanionModalProps) {
   const { user, profile, settings, saveSettings, appName } = useAuth();
@@ -879,6 +882,22 @@ export function VoiceCompanionModal({
                 {linkedJournal ? 'Update Journal' : 'Turn into Journal'}
               </span>
             </button>
+
+            {onSwitchToVideo && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const cid = convIdRef.current;
+                  await endCall();
+                  onClose();
+                  onSwitchToVideo(cid);
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E6E2DA] dark:border-[#2A302C] text-xs font-medium hover:bg-[#F2F0EB] dark:hover:bg-[#1F2421] whitespace-nowrap"
+              >
+                <Video className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Video</span>
+              </button>
+            )}
 
             <button
               type="button"

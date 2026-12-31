@@ -27,14 +27,14 @@ export const SOLIS_NAV_REGISTRY: SolisRouteInfo[] = [
   {
     id: 'companion',
     label: 'Companion',
-    description: 'Real-time two-way voice and text conversations with Solis AI, chat theme customization, file uploads, and linked journal updates.',
-    features: ['Live two-way voice call', 'Chat background & bubble customization', 'Upload images, videos & documents', 'Turn chat into a journal entry'],
-    actions: ['Start a new chat', 'Customize chat background', 'Open original conversation', 'Start voice call'],
-    keywords: ['companion', 'chat', 'conversation', 'talk', 'voice', 'call', 'background', 'chat theme', 'old conversations'],
+    description: 'Real-time two-way voice, 3D animated video conference (TalkingHead + HeadAudio + Three.js), and text conversations with Solis AI, chat theme customization, file uploads, and linked journal updates.',
+    features: ['Live two-way voice call', '3D AI Video Conference with lip-sync & gestures', 'Chat background & bubble customization', 'Upload images, videos & documents', 'Turn chat into a journal entry'],
+    actions: ['Start a new chat', 'Customize chat background', 'Open original conversation', 'Start voice call', 'Start video conference'],
+    keywords: ['companion', 'chat', 'conversation', 'talk', 'voice', 'call', 'video call', 'video conference', 'avatar', '3d avatar', 'face to face', 'background', 'chat theme', 'old conversations'],
     suggestions: [
+      'Start a video call with my companion',
       'Where can I customize my chat background?',
       'Find an old conversation about my goals',
-      'Start a voice call',
     ],
   },
   {

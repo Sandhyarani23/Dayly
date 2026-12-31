@@ -536,6 +536,7 @@ export interface BuddyApiResponse {
       | 'open_conversation'
       | 'open_journal'
       | 'open_voice'
+      | 'open_video'
       | 'open_date'
       | 'open_theme_studio'
       | 'create_journal_draft'

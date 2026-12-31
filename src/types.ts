@@ -786,6 +786,7 @@ export type BuddyActionType =
   | 'open_conversation'
   | 'open_journal'
   | 'open_voice'
+  | 'open_video'
   | 'open_date'
   | 'open_theme_studio'
   | 'create_journal_draft'
@@ -1069,3 +1070,92 @@ export interface AdminReportDoc {
   reviewedAt?: unknown;
   createdAt?: unknown;
 }
+
+// ---------- Solis AI Video Conference (100% Free MIT Stack) ----------
+export type AvatarEngineMode = 'procedural' | 'talkinghead-glb';
+
+export type AvatarEmotion =
+  | 'neutral'
+  | 'greeting'
+  | 'happy'
+  | 'warm'
+  | 'excited'
+  | 'thoughtful'
+  | 'empathetic'
+  | 'sad'
+  | 'curious'
+  | 'calm'
+  | 'surprised';
+
+export type AvatarGesture =
+  | 'idle'
+  | 'wave'
+  | 'greet'
+  | 'explain'
+  | 'nod'
+  | 'shake_head'
+  | 'think'
+  | 'heart_warm'
+  | 'shrug'
+  | 'celebrate'
+  | 'listen_lean';
+
+export type AvatarHairStyle =
+  | 'soft-bob'
+  | 'wavy-long'
+  | 'short-textured'
+  | 'high-bun'
+  | 'curly-crown';
+
+export type AvatarOutfitStyle = 'sweater' | 'blazer' | 'hoodie' | 'scarf';
+
+export type AvatarAccessory = 'none' | 'glasses' | 'round-glasses' | 'headphones' | 'earrings';
+
+export interface VideoBackgroundPreset {
+  id: string;
+  label: string;
+  description: string;
+  skyTop: string;
+  skyBottom: string;
+  fogColor: string;
+  wallColor: string;
+  accentColor: string;
+  keyColor: string;
+  keyIntensity: number;
+  hemiSky: string;
+  hemiGround: string;
+  hemiIntensity: number;
+  rimColor: string;
+  swatchCss: string;
+  dark: boolean;
+}
+
+export interface AvatarAppearanceConfig {
+  presetId: string;
+  engine: AvatarEngineMode;
+  displayName: string;
+  skinTone: string;
+  hairStyle: AvatarHairStyle;
+  hairColor: string;
+  eyeColor: string;
+  outfitStyle: AvatarOutfitStyle;
+  outfitColor: string;
+  accessory: AvatarAccessory;
+  backgroundId: string;
+  showSubtitles: boolean;
+  autoGestures: boolean;
+  cameraMirror: boolean;
+  customGlbUrl?: string;
+  customAnimationUrl?: string;
+}
+
+export interface OculusVisemeState {
+  open: number; // 0..1 jaw openness
+  wide: number; // 0..1 lip spread (E/I)
+  round: number; // 0..1 lip roundness (O/U)
+  closed: number; // 0..1 bilabial press (PP/M/B)
+  energy: number; // 0..1 overall speech energy
+  source: 'headaudio' | 'analyser' | 'idle';
+  raw: Record<string, number>;
+}
+

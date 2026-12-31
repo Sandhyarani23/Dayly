@@ -62,6 +62,7 @@ function AppShell() {
   const [companionPrompt, setCompanionPrompt] = useState<string | undefined>();
   const [memoriesMonth, setMemoriesMonth] = useState<string | undefined>();
   const [openVoiceRequest, setOpenVoiceRequest] = useState(false);
+  const [openVideoRequest, setOpenVideoRequest] = useState(false);
 
   const navigate = (
     target: NavSection,
@@ -72,6 +73,7 @@ function AppShell() {
       prompt?: string;
       monthKey?: string;
       openVoice?: boolean;
+      openVideo?: boolean;
     }
   ) => {
     if (payload?.openJournalDate) setJournalDate(payload.openJournalDate);
@@ -82,6 +84,10 @@ function AppShell() {
     if (payload?.openVoice) {
       setActiveConvId(null);
       setOpenVoiceRequest(true);
+    }
+    if (payload?.openVideo) {
+      setActiveConvId(null);
+      setOpenVideoRequest(true);
     }
     setSection(target);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -179,6 +185,8 @@ function AppShell() {
                   onSelectConvId={setActiveConvId}
                   openVoiceOnMount={openVoiceRequest}
                   onConsumeOpenVoice={() => setOpenVoiceRequest(false)}
+                  openVideoOnMount={openVideoRequest}
+                  onConsumeOpenVideo={() => setOpenVideoRequest(false)}
                 />
               )}
               {section === 'journal' && (

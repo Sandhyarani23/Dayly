@@ -67,6 +67,7 @@ interface SolisAiBuddyProps {
       prompt?: string;
       monthKey?: string;
       openVoice?: boolean;
+      openVideo?: boolean;
     }
   ) => void;
 }
@@ -563,6 +564,12 @@ export function SolisAiBuddy({ activeSection, onNavigate }: SolisAiBuddyProps) {
         }
         case 'open_voice': {
           onNavigate('companion', { openVoice: true, prompt: action.params.prompt });
+          markActionState(msgId, action.id, { executed: true });
+          setOpen(false);
+          break;
+        }
+        case 'open_video': {
+          onNavigate('companion', { openVideo: true, prompt: action.params.prompt });
           markActionState(msgId, action.id, { executed: true });
           setOpen(false);
           break;

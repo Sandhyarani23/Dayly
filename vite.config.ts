@@ -37,6 +37,10 @@ export default defineConfig(() => {
       dedupe: ['react', 'react-dom'],
       alias: {
         '@': path.resolve(__dirname, '.'),
+        '@met4citizen/headaudio': path.resolve(
+          __dirname,
+          'node_modules/@met4citizen/headaudio/dist/headaudio.min.mjs'
+        ),
       },
     },
     server: {
