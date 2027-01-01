@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   BookOpen,
   Camera,
   CameraOff,
   Check,
+  EyeOff,
+  FlipHorizontal2,
   Hand,
   Loader2,
   MessageSquareText,
@@ -12,7 +15,9 @@ import {
   Phone,
   PhoneOff,
   ScrollText,
+  Send,
   SlidersHorizontal,
+  Smile,
   Sparkles,
   Upload,
   Volume2,
@@ -181,15 +186,19 @@ export function VideoConferenceModal({
 
   // Local user camera PiP (strictly opt-in via Camera button)
   const [cameraOn, setCameraOn] = useState(false);
+  const [cameraHidden, setCameraHidden] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
 
-  // Drawers
+  // Drawers & live audio feedback
   const [showTranscript, setShowTranscript] = useState(false);
   const [showCustomize, setShowCustomize] = useState(false);
+  const [showGestures, setShowGestures] = useState(false);
   const [customTab, setCustomTab] = useState<'avatar' | 'voice' | 'personality' | 'background' | 'sdk'>('avatar');
   const [savingJournal, setSavingJournal] = useState(false);
+  const [typedDraft, setTypedDraft] = useState('');
+  const [audioBars, setAudioBars] = useState<number[]>([0.16, 0.22, 0.3, 0.22, 0.16]);
 
   // Live transcripts & voice settings
   const [liveUserDraft, setLiveUserDraft] = useState('');
@@ -508,9 +517,19 @@ export function VideoConferenceModal({
           setLiveAiDraft('');
         }
       },
-      onAudioLevel: ({ viseme }) => {
+      onAudioLevel: ({ viseme, bars }) => {
         if (viseme) {
           visemeRef.current = viseme;
+        }
+        if (bars && bars.length >= 5) {
+          const step = Math.floor(bars.length / 5);
+          setAudioBars([
+            bars[0] || 0.12,
+            bars[step] || 0.16,
+            bars[step * 2] || 0.22,
+            bars[step * 3] || 0.16,
+            bars[bars.length - 1] || 0.12,
+          ]);
         }
       },
       onError: ({ message }) => {
@@ -777,80 +796,76 @@ export function VideoConferenceModal({
         />
       </div>
 
-      {/* Top Minimal Header Bar (solid/rgba surface — no backdrop-blur) */}
-      <header className="relative z-20 flex items-center justify-between gap-2 px-3 sm:px-5 h-14 bg-[#121513]/82 text-[#F5F3EE] border-b border-white/10 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="min-w-0">
-            <p className="font-serif-display text-sm sm:text-base font-medium truncate leading-tight">
-              {conversation?.title || `${appearance.displayName || appName} · Video Call`}
-            </p>
-            <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums text-white/70">
-              <span>{formatClock(elapsedSec)}</span>
-              <span>·</span>
-              <span>{STATE_LABELS[callState]}</span>
-              <span>·</span>
-              <span>{expression.label}</span>
-              {visemeEngine && (
-                <>
-                  <span className="hidden sm:inline">·</span>
-                  <span className="hidden sm:inline">
-                    {visemeEngine === 'headaudio' ? 'HeadAudio Lip-Sync' : 'Audio Lip-Sync'}
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
+      {/* Top Clean Three-Zone Header Bar (solid translucent surface — no backdrop-blur over WebGL) */}
+      <header className="relative z-20 flex items-center justify-between gap-4 px-4 sm:px-6 h-15 bg-[#111412]/88 text-[#F5F3EE] border-b border-white/10 shrink-0">
+        {/* Zone 1: Title & quiet timer/state */}
+        <div className="min-w-0 flex-1">
+          <p className="font-serif-display text-sm sm:text-base font-medium truncate leading-tight">
+            {conversation?.title || appearance.displayName || appName}
+          </p>
+          <p className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-white/65 leading-tight mt-0.5 truncate">
+            <span>{formatClock(elapsedSec)}</span>
+            <span aria-hidden="true">·</span>
+            <span>{STATE_LABELS[callState]}</span>
+            <span className="hidden sm:inline" aria-hidden="true">·</span>
+            <span className="hidden sm:inline font-sans">{expression.label}</span>
+          </p>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {/* Shared Conversation Mode Switcher: Text / Voice / Video */}
-          <div className="hidden sm:flex items-center p-0.5 rounded-lg bg-white/10 text-xs">
-            <button
-              type="button"
-              onClick={async () => {
-                const cid = convIdRef.current;
-                await endCall();
-                onSwitchToText(cid);
-                onClose();
-              }}
-              className="px-2.5 py-1 rounded-md text-white/80 hover:text-white hover:bg-white/10 transition-colors"
-            >
-              Text
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                const cid = convIdRef.current;
-                await endCall();
-                onSwitchToVoice(cid);
-                onClose();
-              }}
-              className="px-2.5 py-1 rounded-md text-white/80 hover:text-white hover:bg-white/10 transition-colors"
-            >
-              Voice
-            </button>
-            <span className="px-2.5 py-1 rounded-md bg-[#2F5D50] text-white font-medium">
-              Video
-            </span>
-          </div>
+        {/* Zone 2: Calm Mode Switcher (Text / Voice / Video) */}
+        <div className="hidden sm:flex items-center p-1 rounded-lg bg-white/8 border border-white/10 text-xs shrink-0">
+          <button
+            type="button"
+            onClick={async () => {
+              const cid = convIdRef.current;
+              await endCall();
+              onSwitchToText(cid);
+              onClose();
+            }}
+            className="px-3 py-1 rounded-md text-white/75 hover:text-white hover:bg-white/10 transition-colors whitespace-nowrap shrink-0"
+          >
+            Text
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              const cid = convIdRef.current;
+              await endCall();
+              onSwitchToVoice(cid);
+              onClose();
+            }}
+            className="px-3 py-1 rounded-md text-white/75 hover:text-white hover:bg-white/10 transition-colors whitespace-nowrap shrink-0"
+          >
+            Voice
+          </button>
+          <span className="px-3 py-1 rounded-md bg-[#2F5D50] text-white font-medium whitespace-nowrap shrink-0">
+            Video
+          </span>
+        </div>
 
+        {/* Zone 3: Focused actions */}
+        <div className="flex items-center justify-end gap-1.5 flex-1 shrink-0">
           <button
             type="button"
             disabled={savingJournal || messages.length === 0}
             onClick={handleSaveJournalFromCall}
             title="Save conversation to Journal"
-            className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium disabled:opacity-45 transition-colors"
+            className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/18 text-xs font-medium disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
           >
             {savingJournal ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <BookOpen className="w-3.5 h-3.5" />}
-            <span>Save Journal</span>
+            <span>Save journal</span>
           </button>
 
           <button
             type="button"
-            onClick={() => setShowTranscript((s) => !s)}
+            onClick={() => {
+              setShowTranscript((s) => !s);
+              if (!showTranscript) setShowCustomize(false);
+            }}
             aria-label="Toggle live transcript"
+            title="Conversation history"
             className={`p-2 rounded-lg transition-colors ${
-              showTranscript ? 'bg-[#2F5D50] text-white' : 'bg-white/10 hover:bg-white/20 text-white/90'
+              showTranscript ? 'bg-[#2F5D50] text-white' : 'bg-white/10 hover:bg-white/18 text-white/90'
             }`}
           >
             <ScrollText className="w-4 h-4" />
@@ -863,156 +878,256 @@ export function VideoConferenceModal({
               onClose();
             }}
             aria-label="Close video conference"
-            className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white/90 transition-colors"
+            title="Close"
+            className="p-2 rounded-lg bg-white/10 hover:bg-white/18 text-white/90 transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
       </header>
 
+      {/* Bottom ambient scrim ensuring crisp legibility over light or dark 3D studios */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-44 z-10"
+        style={{
+          background:
+            'linear-gradient(to top, rgba(12,15,13,0.58) 0%, rgba(12,15,13,0.22) 52%, transparent 100%)',
+        }}
+      />
+
       {/* Optional Error Banner */}
-      {(errorBanner || cameraError) && (
-        <div className="relative z-20 mx-auto mt-3 max-w-lg px-4">
-          <div className="flex items-start justify-between gap-3 rounded-xl bg-[#2A1517] border border-[#5B2127] text-[#FCA5A5] px-3.5 py-2.5 text-xs shadow-lg">
-            <span>{errorBanner || cameraError}</span>
-            <button
-              type="button"
-              onClick={() => {
-                setErrorBanner(null);
-                setCameraError(null);
-              }}
-              className="text-white/70 hover:text-white shrink-0"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* User Local Camera PiP (Bottom-Left or Top-Right desktop) */}
-      <div className="absolute right-3 sm:right-5 top-18 z-20 w-28 sm:w-40 aspect-[4/3] rounded-xl overflow-hidden border border-white/20 bg-[#141715] shadow-xl">
-        {cameraOn ? (
-          <video
-            ref={localVideoRef}
-            muted
-            playsInline
-            autoPlay
-            className={`w-full h-full object-cover ${appearance.cameraMirror ? 'scale-x-[-1]' : ''}`}
-          />
-        ) : (
-          <div className="w-full h-full flex flex-col items-center justify-center text-white/60 gap-1 p-2 text-center">
-            <CameraOff className="w-4 h-4" />
-            <span className="text-[10px]">Camera off</span>
-          </div>
-        )}
-      </div>
-
-      {/* Collapsible Live Transcript Drawer */}
-      {showTranscript && (
-        <aside className="fixed sm:absolute right-0 bottom-20 sm:bottom-24 top-14 z-30 w-full sm:w-80 bg-[#121513]/92 border-l border-white/10 text-[#F5F3EE] flex flex-col shadow-2xl">
-          <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
-            <span className="text-xs font-medium tracking-wide uppercase text-white/80">
-              Conversation History ({messages.length})
-            </span>
-            <button
-              type="button"
-              onClick={() => setShowTranscript(false)}
-              className="p-1 rounded hover:bg-white/10"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
-            {messages.length === 0 && !liveUserDraft && !liveAiDraft && (
-              <p className="text-white/55 text-center py-8">
-                Speak naturally after starting the call. Your transcript syncs seamlessly with Text and Voice chats.
-              </p>
-            )}
-            {messages.map((m) => (
-              <div
-                key={m.id}
-                className={`p-2.5 rounded-xl leading-relaxed ${
-                  m.role === 'user'
-                    ? 'bg-[#2F5D50] text-white ml-6'
-                    : 'bg-white/10 text-white/95 mr-4'
-                }`}
+      <AnimatePresence>
+        {(errorBanner || cameraError) && (
+          <motion.div
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.16 }}
+            className="relative z-20 mx-auto mt-3 max-w-md px-4"
+          >
+            <div className="flex items-start justify-between gap-3 rounded-xl bg-[#2A1517] border border-[#5B2127] text-[#FCA5A5] px-3.5 py-2.5 text-xs shadow-lg">
+              <span>{errorBanner || cameraError}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorBanner(null);
+                  setCameraError(null);
+                }}
+                className="text-white/70 hover:text-white shrink-0"
               >
-                <p className="text-[10px] opacity-65 mb-0.5">
-                  {m.role === 'user' ? 'You' : appearance.displayName || appName}
-                </p>
-                <p className="whitespace-pre-wrap">{m.content}</p>
-              </div>
-            ))}
-            {(interimUserText || liveUserDraft) && (
-              <div className="p-2.5 rounded-xl bg-[#2F5D50]/75 text-white ml-6">
-                <p className="text-[10px] opacity-70 mb-0.5">You (live)</p>
-                <p>{interimUserText || liveUserDraft}</p>
-              </div>
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* User Local Camera PiP with Flip & Hide Controls */}
+      {!cameraHidden ? (
+        <div className="group absolute right-3 sm:right-5 top-[4.75rem] z-20 w-28 sm:w-44 aspect-[4/3] rounded-2xl overflow-hidden border border-white/18 bg-[#141715]/95 shadow-2xl">
+          {cameraOn ? (
+            <video
+              ref={localVideoRef}
+              muted
+              playsInline
+              autoPlay
+              className={`w-full h-full object-cover ${appearance.cameraMirror ? 'scale-x-[-1]' : ''}`}
+            />
+          ) : (
+            <div className="w-full h-full flex flex-col items-center justify-center text-white/55 gap-1.5 p-2 text-center">
+              <CameraOff className="w-4 h-4" />
+              <span className="text-[11px]">Camera off</span>
+            </div>
+          )}
+          <div className="absolute top-1.5 right-1.5 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+            {cameraOn && (
+              <button
+                type="button"
+                onClick={() => updateAppearance({ cameraMirror: !appearance.cameraMirror })}
+                title="Mirror camera"
+                aria-label="Mirror camera"
+                className="p-1.5 rounded-lg bg-[#111412]/85 text-white/90 hover:text-white"
+              >
+                <FlipHorizontal2 className="w-3 h-3" />
+              </button>
             )}
-            {liveAiDraft && (
-              <div className="p-2.5 rounded-xl bg-white/15 text-white mr-4">
-                <p className="text-[10px] opacity-70 mb-0.5">
-                  {appearance.displayName || appName} (speaking)
-                </p>
-                <p>{liveAiDraft}</p>
-              </div>
-            )}
-            <div ref={transcriptEndRef} />
+            <button
+              type="button"
+              onClick={() => setCameraHidden(true)}
+              title="Hide preview"
+              aria-label="Hide camera preview"
+              className="p-1.5 rounded-lg bg-[#111412]/85 text-white/90 hover:text-white"
+            >
+              <EyeOff className="w-3 h-3" />
+            </button>
           </div>
-        </aside>
+          <span className="absolute bottom-1.5 left-2 text-[10px] font-medium text-white/80 drop-shadow">
+            You
+          </span>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setCameraHidden(false)}
+          className="absolute right-3 sm:right-5 top-[4.75rem] z-20 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#111412]/85 border border-white/15 text-[11px] text-white/85 hover:text-white"
+        >
+          <Camera className="w-3 h-3" />
+          <span>Show self-view</span>
+        </button>
       )}
+
+      {/* Collapsible Live Transcript Drawer with Quick Text Send */}
+      <AnimatePresence>
+        {showTranscript && (
+          <motion.aside
+            initial={{ opacity: 0, x: 24 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: 24 }}
+            transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            className="fixed sm:absolute right-0 bottom-0 sm:bottom-[5.75rem] top-15 z-30 w-full sm:w-[22rem] bg-[#121513]/95 border-l border-white/12 text-[#F5F3EE] flex flex-col shadow-2xl"
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
+              <span className="text-xs font-medium text-white/90">
+                Conversation history · {messages.length}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowTranscript(false)}
+                aria-label="Close transcript"
+                className="p-1.5 rounded-lg hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5 text-xs">
+              {messages.length === 0 && !liveUserDraft && !liveAiDraft && (
+                <p className="text-white/55 text-center py-10 leading-relaxed">
+                  Speak naturally once the call starts, or type a note below. Everything syncs with Text and Voice chats.
+                </p>
+              )}
+              {messages.map((m) => (
+                <div
+                  key={m.id}
+                  className={`p-3 rounded-2xl leading-relaxed ${
+                    m.role === 'user'
+                      ? 'bg-[#2F5D50] text-white ml-7'
+                      : 'bg-white/10 text-white/95 mr-5'
+                  }`}
+                >
+                  <p className="text-[10px] text-white/60 mb-1">
+                    {m.role === 'user' ? 'You' : appearance.displayName || appName}
+                  </p>
+                  <p className="whitespace-pre-wrap">{m.content}</p>
+                </div>
+              ))}
+              {(interimUserText || liveUserDraft) && (
+                <div className="p-3 rounded-2xl bg-[#2F5D50]/80 text-white ml-7">
+                  <p className="text-[10px] text-white/70 mb-1">You · live</p>
+                  <p>{interimUserText || liveUserDraft}</p>
+                </div>
+              )}
+              {liveAiDraft && (
+                <div className="p-3 rounded-2xl bg-white/14 text-white mr-5">
+                  <p className="text-[10px] text-white/70 mb-1">
+                    {appearance.displayName || appName} · speaking
+                  </p>
+                  <p>{liveAiDraft}</p>
+                </div>
+              )}
+              <div ref={transcriptEndRef} />
+            </div>
+            {isCallActive && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const clean = typedDraft.trim();
+                  if (!clean) return;
+                  clientRef.current?.sendText(clean);
+                  enqueuePersistTurn('user', clean);
+                  setTypedDraft('');
+                }}
+                className="p-3 border-t border-white/10 flex items-center gap-2"
+              >
+                <input
+                  value={typedDraft}
+                  onChange={(e) => setTypedDraft(e.target.value)}
+                  placeholder="Type a message in call..."
+                  className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-white/8 border border-white/12 text-xs text-white placeholder:text-white/45 focus:outline-none focus:border-[#6BA894]"
+                />
+                <button
+                  type="submit"
+                  disabled={!typedDraft.trim()}
+                  aria-label="Send text in call"
+                  className="p-2 rounded-xl bg-[#2F5D50] hover:bg-[#3A7061] disabled:opacity-40 text-white shrink-0"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                </button>
+              </form>
+            )}
+          </motion.aside>
+        )}
+      </AnimatePresence>
 
       {/* Collapsible Customize Studio Drawer */}
-      {showCustomize && (
-        <aside className="fixed sm:absolute left-0 bottom-20 sm:bottom-24 top-14 z-30 w-full sm:w-88 bg-[#121513]/94 border-r border-white/10 text-[#F5F3EE] flex flex-col shadow-2xl">
-          <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
-            <span className="text-xs font-medium tracking-wide uppercase text-white/85">
-              Customize Video Companion
-            </span>
-            <button
-              type="button"
-              onClick={() => setShowCustomize(false)}
-              className="p-1 rounded hover:bg-white/10"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div className="flex items-center gap-1 px-3 py-2 border-b border-white/10 overflow-x-auto text-[11px]">
-            {(
-              [
-                ['avatar', 'Avatar'],
-                ['background', 'Studio'],
-                ['voice', 'Voice'],
-                ['personality', 'Mind'],
-                ['sdk', 'GLB/Mixamo'],
-              ] as const
-            ).map(([id, label]) => (
+      <AnimatePresence>
+        {showCustomize && (
+          <motion.aside
+            initial={{ opacity: 0, x: -24 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -24 }}
+            transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            className="fixed sm:absolute left-0 bottom-0 sm:bottom-[5.75rem] top-15 z-30 w-full sm:w-[22.5rem] bg-[#121513]/95 border-r border-white/12 text-[#F5F3EE] flex flex-col shadow-2xl"
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
+              <span className="text-xs font-medium text-white/90">
+                Customize studio
+              </span>
               <button
-                key={id}
                 type="button"
-                onClick={() => setCustomTab(id)}
-                className={`px-2.5 py-1 rounded-md whitespace-nowrap font-medium ${
-                  customTab === id ? 'bg-[#2F5D50] text-white' : 'text-white/65 hover:bg-white/10'
-                }`}
+                onClick={() => setShowCustomize(false)}
+                aria-label="Close customize panel"
+                className="p-1.5 rounded-lg hover:bg-white/10"
               >
-                {label}
+                <X className="w-4 h-4" />
               </button>
-            ))}
-          </div>
+            </div>
 
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
-            {customTab === 'avatar' && (
-              <>
-                <div>
-                  <label className="text-white/65 block mb-1.5">Companion Name</label>
-                  <input
-                    value={appearance.displayName}
-                    onChange={(e) => updateAppearance({ displayName: e.target.value })}
-                    maxLength={32}
-                    className="w-full px-3 py-1.5 rounded-lg bg-white/10 border border-white/15 text-white focus:outline-none"
-                  />
-                </div>
+            <div className="flex items-center gap-1 px-3 py-2 border-b border-white/10 overflow-x-auto text-[11px]">
+              {(
+                [
+                  ['avatar', 'Avatar'],
+                  ['background', 'Studio'],
+                  ['voice', 'Voice'],
+                  ['personality', 'Mind'],
+                  ['sdk', 'Engine'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setCustomTab(id)}
+                  className={`px-2.5 py-1.5 rounded-lg whitespace-nowrap font-medium transition-colors ${
+                    customTab === id ? 'bg-[#2F5D50] text-white' : 'text-white/65 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+              {customTab === 'avatar' && (
+                <>
+                  <div>
+                    <label className="text-white/65 block mb-1.5">Companion name</label>
+                    <input
+                      value={appearance.displayName}
+                      onChange={(e) => updateAppearance({ displayName: e.target.value })}
+                      maxLength={32}
+                      className="w-full px-3 py-2 rounded-xl bg-white/8 border border-white/12 text-white focus:outline-none focus:border-[#6BA894]"
+                    />
+                  </div>
 
                 <div>
                   <p className="text-white/65 mb-2">Presets</p>
@@ -1316,6 +1431,16 @@ export function VideoConferenceModal({
                   <p className="text-[11px] text-white/65 leading-relaxed">
                     Uses Three.js (MIT), @met4citizen/talkinghead (MIT), @met4citizen/headaudio (MIT AudioWorklet Oculus visemes), and Gemini Live API free tier. Zero paid avatar SDKs.
                   </p>
+                  <p className="text-[11px] text-white/80 pt-1 border-t border-white/10">
+                    Lip-sync engine:{' '}
+                    <span className="text-[#6BA894] font-medium">
+                      {visemeEngine === 'headaudio'
+                        ? 'HeadAudio AudioWorklet (15 Oculus visemes)'
+                        : visemeEngine === 'analyser'
+                          ? 'Frequency analyser fallback'
+                          : 'Starts when call connects'}
+                    </span>
+                  </p>
                   {engineNote && (
                     <p className="text-[10px] text-[#6BA894]">{engineNote}</p>
                   )}
@@ -1382,42 +1507,84 @@ export function VideoConferenceModal({
                 </div>
               </div>
             )}
-          </div>
-        </aside>
-      )}
-
-      {/* Bottom Live Subtitles + Unified Control Dock */}
-      <div className="relative z-20 mt-auto flex flex-col items-center gap-2.5 pb-4 sm:pb-5 px-3 pointer-events-none">
-        {appearance.showSubtitles && subtitleText && (
-          <div className="max-w-2xl px-4 py-2 rounded-xl bg-[#121513]/82 border border-white/12 text-white text-xs sm:text-sm text-center leading-relaxed shadow-lg">
-            {subtitleText}
-          </div>
+            </div>
+          </motion.aside>
         )}
+      </AnimatePresence>
 
-        {/* Quick Gesture Strip (compact, collapsible) */}
-        <div className="pointer-events-auto flex items-center gap-1 overflow-x-auto max-w-full px-2 py-1 rounded-xl bg-[#121513]/78 border border-white/10">
-          {QUICK_GESTURES.map((g) => (
-            <button
-              key={g.id}
-              type="button"
-              onClick={() => triggerManualGesture(g.id)}
-              className="px-2.5 py-1 rounded-lg text-[11px] font-medium text-white/85 hover:text-white hover:bg-white/15 whitespace-nowrap transition-colors"
+      {/* Bottom Live Subtitles + Unified Collapsible Control Dock */}
+      <div className="relative z-20 mt-auto flex flex-col items-center gap-2.5 pb-4 sm:pb-6 px-3 pointer-events-none">
+        <AnimatePresence>
+          {appearance.showSubtitles && subtitleText && (
+            <motion.div
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 6 }}
+              transition={{ duration: 0.16 }}
+              className="max-w-2xl px-4 py-2.5 rounded-2xl bg-[#111412]/86 border border-white/12 text-white text-xs sm:text-sm text-center leading-relaxed shadow-xl"
             >
-              {g.label}
-            </button>
-          ))}
-        </div>
+              {subtitleText}
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-        {/* Main Call Control Bar */}
-        <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 px-3 py-2 rounded-2xl bg-[#121513]/90 border border-white/14 shadow-2xl">
+        {/* Collapsible Gesture Popover Tray */}
+        <AnimatePresence>
+          {showGestures && (
+            <motion.div
+              initial={{ opacity: 0, y: 10, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.97 }}
+              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              className="pointer-events-auto flex items-center gap-1 overflow-x-auto max-w-full p-1.5 rounded-2xl bg-[#111412]/92 border border-white/14 shadow-2xl"
+            >
+              {QUICK_GESTURES.map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  onClick={() => triggerManualGesture(g.id)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap transition-colors ${
+                    manualGesture === g.id
+                      ? 'bg-[#2F5D50] text-white'
+                      : 'text-white/85 hover:text-white hover:bg-white/12'
+                  }`}
+                >
+                  {g.label}
+                </button>
+              ))}
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Main Minimal Call Control Bar */}
+        <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-2xl bg-[#111412]/92 border border-white/14 shadow-2xl">
+          {/* Live Audio Activity Equalizer (active only when call is live) */}
+          {isCallActive && (
+            <div
+              className="hidden sm:flex items-center gap-[3px] h-6 px-2 mr-0.5"
+              aria-hidden="true"
+            >
+              {audioBars.map((level, idx) => (
+                <span
+                  key={idx}
+                  className="w-[3px] h-5 rounded-full bg-[#6BA894] origin-center transition-transform duration-75"
+                  style={{
+                    transform: `scaleY(${Math.max(0.18, Math.min(1, callState === 'speaking' || !muted ? level : 0.14))})`,
+                    opacity: callState === 'speaking' || callState === 'listening' ? 0.95 : 0.35,
+                  }}
+                />
+              ))}
+            </div>
+          )}
+
           {!isCallActive ? (
             <button
               type="button"
               onClick={startCall}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#2F5D50] hover:bg-[#3A7061] text-white text-sm font-medium transition-colors"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#2F5D50] hover:bg-[#3A7061] text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0"
             >
               <Phone className="w-4 h-4" />
-              <span>Start Live Call</span>
+              <span>Start live call</span>
             </button>
           ) : (
             <button
@@ -1426,7 +1593,7 @@ export function VideoConferenceModal({
               aria-label={muted ? 'Unmute microphone' : 'Mute microphone'}
               title={muted ? 'Unmute microphone' : 'Mute microphone'}
               className={`p-2.5 sm:p-3 rounded-xl transition-colors ${
-                muted ? 'bg-[#9F1239] text-white' : 'bg-white/12 hover:bg-white/22 text-white'
+                muted ? 'bg-[#9F1239] text-white' : 'bg-white/10 hover:bg-white/20 text-white'
               }`}
             >
               {muted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
@@ -1443,15 +1610,15 @@ export function VideoConferenceModal({
                 setShowVolume((v) => !v);
               }}
               aria-label={speakerMuted ? 'Unmute speaker' : 'Mute speaker'}
-              title="Toggle speaker"
+              title="Toggle speaker (right-click for volume)"
               className={`p-2.5 sm:p-3 rounded-xl transition-colors ${
-                speakerMuted ? 'bg-[#9F1239] text-white' : 'bg-white/12 hover:bg-white/22 text-white'
+                speakerMuted ? 'bg-[#9F1239] text-white' : 'bg-white/10 hover:bg-white/20 text-white'
               }`}
             >
               {speakerMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
             </button>
             {showVolume && (
-              <div className="absolute bottom-14 left-1/2 -translate-x-1/2 p-2.5 rounded-xl bg-[#121513] border border-white/15">
+              <div className="absolute bottom-14 left-1/2 -translate-x-1/2 p-2.5 rounded-xl bg-[#111412] border border-white/15 shadow-xl">
                 <input
                   type="range"
                   min={0}
@@ -1468,11 +1635,14 @@ export function VideoConferenceModal({
           {/* User Camera Toggle */}
           <button
             type="button"
-            onClick={toggleCamera}
+            onClick={() => {
+              if (!cameraOn && cameraHidden) setCameraHidden(false);
+              void toggleCamera();
+            }}
             aria-label={cameraOn ? 'Turn camera off' : 'Turn camera on'}
             title={cameraOn ? 'Turn camera off' : 'Turn camera on'}
             className={`p-2.5 sm:p-3 rounded-xl transition-colors ${
-              cameraOn ? 'bg-[#2F5D50] text-white' : 'bg-white/12 hover:bg-white/22 text-white'
+              cameraOn ? 'bg-[#2F5D50] text-white' : 'bg-white/10 hover:bg-white/20 text-white'
             }`}
           >
             {cameraOn ? <Camera className="w-4 h-4" /> : <CameraOff className="w-4 h-4" />}
@@ -1484,21 +1654,37 @@ export function VideoConferenceModal({
               type="button"
               onClick={handleInterrupt}
               title="Interrupt & speak"
-              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#B45309] hover:bg-[#D97706] text-white text-xs font-medium transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#B45309] hover:bg-[#D97706] text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0"
             >
               <Hand className="w-4 h-4" />
               <span className="hidden sm:inline">Interrupt</span>
             </button>
           )}
 
+          {/* Collapsible Gestures Toggle */}
+          <button
+            type="button"
+            onClick={() => setShowGestures((g) => !g)}
+            aria-label="Toggle gesture reactions"
+            title="Reactions & gestures"
+            className={`p-2.5 sm:p-3 rounded-xl transition-colors ${
+              showGestures ? 'bg-[#2F5D50] text-white' : 'bg-white/10 hover:bg-white/20 text-white'
+            }`}
+          >
+            <Smile className="w-4 h-4" />
+          </button>
+
           {/* Customize Toggle */}
           <button
             type="button"
-            onClick={() => setShowCustomize((s) => !s)}
-            aria-label="Customize avatar and background"
+            onClick={() => {
+              setShowCustomize((s) => !s);
+              if (!showCustomize) setShowTranscript(false);
+            }}
+            aria-label="Customize avatar and studio"
             title="Customize avatar, voice & studio"
             className={`p-2.5 sm:p-3 rounded-xl transition-colors ${
-              showCustomize ? 'bg-[#2F5D50] text-white' : 'bg-white/12 hover:bg-white/22 text-white'
+              showCustomize ? 'bg-[#2F5D50] text-white' : 'bg-white/10 hover:bg-white/20 text-white'
             }`}
           >
             <SlidersHorizontal className="w-4 h-4" />
@@ -1515,7 +1701,7 @@ export function VideoConferenceModal({
             }}
             aria-label="Switch to text chat"
             title="Switch to text chat"
-            className="sm:hidden p-2.5 rounded-xl bg-white/12 hover:bg-white/22 text-white transition-colors"
+            className="sm:hidden p-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors"
           >
             <MessageSquareText className="w-4 h-4" />
           </button>
@@ -1527,7 +1713,7 @@ export function VideoConferenceModal({
               onClick={endCall}
               aria-label="End video call"
               title="End call"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 sm:py-3 rounded-xl bg-[#9F1239] hover:bg-[#BE123C] text-white text-xs font-medium transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 sm:py-3 rounded-xl bg-[#9F1239] hover:bg-[#BE123C] text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0"
             >
               <PhoneOff className="w-4 h-4" />
               <span className="hidden sm:inline">End</span>

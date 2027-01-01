@@ -295,6 +295,16 @@ export function SolisAvatarCanvas({
     renderer.domElement.style.height = '100%';
     container.appendChild(renderer.domElement);
 
+    const onContextLost = (ev: Event) => {
+      ev.preventDefault();
+      setWebglError('3D viewport paused briefly. Audio conversation remains active.');
+    };
+    const onContextRestored = () => {
+      setWebglError(null);
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost, false);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored, false);
+
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(bg.skyBottom);
     scene.fog = new THREE.Fog(bg.fogColor, 4.2, 10.5);
@@ -355,9 +365,9 @@ export function SolisAvatarCanvas({
       const aspect = w / h;
       camera.aspect = aspect;
       // Pull back gracefully on narrow mobile portrait viewports so shoulders & hands stay framed
-      const targetZ = aspect < 0.85 ? 2.65 : aspect < 1.15 ? 2.35 : 2.02;
+      const targetZ = aspect < 0.85 ? 2.55 : aspect < 1.15 ? 2.2 : 1.9;
       camera.position.z = targetZ;
-      camera.position.y = aspect < 0.85 ? 1.44 : 1.48;
+      camera.position.y = aspect < 0.85 ? 1.44 : 1.47;
       camera.lookAt(0, 1.38, 0);
       camera.updateProjectionMatrix();
       renderer.setSize(w, h, false);
@@ -775,6 +785,8 @@ export function SolisAvatarCanvas({
         cancelAnimationFrame(rafId);
         clearTimeout(rafId);
       }
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       disposeAvatarRig(rig);
       envTarget.dispose();
       renderer.dispose();

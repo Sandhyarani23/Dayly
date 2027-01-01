@@ -1578,6 +1578,45 @@ export function CompanionPage({
                   </button>
                 ))}
               </div>
+              <div className="mt-5 pt-5 border-t border-[#E6E2DA] dark:border-[#2A302C]">
+                <p className="text-xs text-[#6E6A63] dark:text-[#9EA39C] mb-3">
+                  Prefer to talk out loud?
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-left">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVoiceAutoStart(true);
+                      setVoiceModalOpen(true);
+                    }}
+                    className="flex items-center gap-3 p-3.5 rounded-xl bg-[#2F5D50] dark:bg-[#234339] hover:opacity-95 text-white transition-opacity"
+                  >
+                    <span className="w-9 h-9 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
+                      <Phone className="w-4 h-4" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-sm font-medium leading-tight">Start voice call</span>
+                      <span className="block text-xs text-white/75 mt-0.5 truncate">Live two-way audio</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVideoAutoStart(true);
+                      setVideoModalOpen(true);
+                    }}
+                    className="flex items-center gap-3 p-3.5 rounded-xl border border-[#2F5D50]/35 dark:border-[#6BA894]/35 bg-[#E6EFEC]/70 dark:bg-[#1C2E28]/80 hover:bg-[#E6EFEC] dark:hover:bg-[#1C2E28] text-[#1C1917] dark:text-[#F3F2EE] transition-colors"
+                  >
+                    <span className="w-9 h-9 rounded-lg bg-[#2F5D50]/12 dark:bg-[#6BA894]/18 text-[#2F5D50] dark:text-[#6BA894] flex items-center justify-center shrink-0">
+                      <Video className="w-4 h-4" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-sm font-medium leading-tight">Start video call</span>
+                      <span className="block text-xs text-[#6E6A63] dark:text-[#9EA39C] mt-0.5 truncate">Face-to-face 3D companion</span>
+                    </span>
+                  </button>
+                </div>
+              </div>
             </div>
           ) : (
             <div className="max-w-3xl mx-auto space-y-6">

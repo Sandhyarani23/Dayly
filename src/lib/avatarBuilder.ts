@@ -577,7 +577,7 @@ function buildStudioEnvironment(
   floor.receiveShadow = true;
   studioGroup.add(floor);
 
-  // Architectural soft arched alcove framing the companion (no floating clutter)
+  // Architectural soft arched alcove framing the companion
   const archMat = track(
     new THREE.MeshStandardMaterial({
       color: new THREE.Color(bg.wallColor).lerp(new THREE.Color(bg.dark ? '#ffffff' : '#000000'), 0.08),
@@ -590,6 +590,38 @@ function buildStudioEnvironment(
   const archR = new THREE.Mesh(track(new THREE.BoxGeometry(0.16, 2.5, 0.18)), archMat);
   archR.position.set(1.35, 1.25, -1.65);
   studioGroup.add(archR);
+
+  // Backlit arched window silhouette centered behind companion
+  const windowMat = track(
+    new THREE.MeshBasicMaterial({
+      color: new THREE.Color(bg.keyColor).lerp(new THREE.Color(bg.skyTop), bg.dark ? 0.65 : 0.35),
+      transparent: true,
+      opacity: bg.dark ? 0.22 : 0.42,
+      fog: false,
+    })
+  );
+  const archTop = new THREE.Mesh(
+    track(new THREE.CircleGeometry(1.27, 40, 0, Math.PI)),
+    windowMat
+  );
+  archTop.position.set(0, 1.98, -1.78);
+  studioGroup.add(archTop);
+  const windowBody = new THREE.Mesh(track(new THREE.PlaneGeometry(2.54, 1.5)), windowMat);
+  windowBody.position.set(0, 1.23, -1.78);
+  studioGroup.add(windowBody);
+
+  // Subtle horizontal oak/slate foreground desk edge grounding the video call
+  const deskMat = track(
+    new THREE.MeshStandardMaterial({
+      color: bg.dark ? '#23272B' : '#C9BBA8',
+      roughness: 0.68,
+      metalness: 0.04,
+    })
+  );
+  const desk = new THREE.Mesh(track(new THREE.BoxGeometry(3.2, 0.06, 0.72)), deskMat);
+  desk.position.set(0, 0.72, 0.68);
+  desk.receiveShadow = true;
+  studioGroup.add(desk);
 
   // Minimal ceramic vase + botanical sprig softly out of focus on left background
   const potMat = track(
@@ -630,21 +662,21 @@ function buildStudioEnvironment(
   studioGroup.add(lamp);
 
   // Subtle ambient dust motes
-  const count = 42;
+  const count = 34;
   const positions = new Float32Array(count * 3);
   for (let i = 0; i < count; i++) {
-    positions[i * 3] = (Math.random() - 0.5) * 3.8;
-    positions[i * 3 + 1] = 0.6 + Math.random() * 1.9;
-    positions[i * 3 + 2] = -2.2 + Math.random() * 1.8;
+    positions[i * 3] = (Math.random() - 0.5) * 3.4;
+    positions[i * 3 + 1] = 0.85 + Math.random() * 1.65;
+    positions[i * 3 + 2] = -2.0 + Math.random() * 1.4;
   }
   const dustGeo = track(new THREE.BufferGeometry());
   dustGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   const dustMat = track(
     new THREE.PointsMaterial({
       color: bg.dark ? '#E8E0F8' : '#FFF7EA',
-      size: 0.018,
+      size: 0.015,
       transparent: true,
-      opacity: bg.dark ? 0.38 : 0.32,
+      opacity: bg.dark ? 0.34 : 0.28,
       depthWrite: false,
     })
   );
